@@ -2137,3 +2137,31 @@ table th { font-size: 12px; font-weight: 500; letter-spacing: .03em; color: var(
 .ov-akkoord { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0 4px; padding: 10px 12px; border-radius: 8px; background: #e6f4ec; border: 1px solid #9fd3b4; color: #14512f; font-size: 14px; line-height: 1.45; }
 .ov-akkoord svg { flex: 0 0 auto; margin-top: 2px; color: #1a7f4b; }
 
+
+/* ---------- Berichten: WhatsApp of e-mail in één oogopslag (1 dec 2026) ---------- */
+/* Lijst: groen WhatsApp-icoon en/of blauwe envelop achter de naam. */
+.ci-kanalen { display: inline-flex; gap: 3px; margin: 0 6px 0 4px; flex-shrink: 0; align-self: center; }
+.ci-kn { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; }
+.ci-kn.wa { background: #e7f8f0; color: #00a884; }
+.ci-kn.mail { background: #e8eefb; color: #2f5fc4; }
+/* Tabbladen in het gesprek. */
+.cp-tabs { display: flex; gap: 6px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); flex-shrink: 0; overflow-x: auto; }
+.cp-tab { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.cp-tab .cp-tab-n { font-size: 11px; background: var(--bg, #f1f3f6); color: var(--muted); border-radius: 999px; padding: 1px 7px; }
+.cp-tab-whatsapp.aan { background: #e7f8f0; border-color: #00a884; color: #00785e; }
+.cp-tab-email.aan { background: #e8eefb; border-color: #2f5fc4; color: #2f5fc4; }
+.cp-tab-alles.aan { background: var(--ink); border-color: var(--ink); color: #fff; }
+.cp-tab.aan .cp-tab-n { background: rgba(255,255,255,.7); color: inherit; }
+/* E-mailtab: rustige achtergrond in plaats van het WhatsApp-behang. */
+.chat-pane .cp-msgs.cp-msgs-email { background: #f3f5f9; }
+/* Een e-mail ziet er anders uit dan een appje: wit met blauwe rand links en een kopregel. */
+.chat-pane .chat-msg.mail .chat-bubble { background: #fff; border-left: 3px solid #2f5fc4; border-radius: 6px; }
+.chat-pane .chat-msg.mail.out .chat-bubble { background: #eef3fd; color: #111b21; border-left-color: #2f5fc4; }
+.chat-pane .mail-kop { display: flex; align-items: center; gap: 5px; font-size: 12px; color: #2f5fc4; margin-bottom: 4px; white-space: normal; }
+.chat-pane .wa-label { color: #00785e; }
+.cp-kanaal.vast { display: inline-flex; align-items: center; gap: 5px; }
+.cp-kanaal.vast:not(.mail) { border-color: #00a884; color: #00a884; }
+@media (max-width: 820px) {
+  .cp-tabs { padding: 6px 10px; }
+  .cp-tab { min-height: 40px; font-size: 14px; }
+}

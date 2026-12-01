@@ -25,6 +25,8 @@ node test/whatsapp-cloud-test.mjs
 # Vaste regel 27 nov: klanten ALLEEN via het officiële nummer, nooit via de bridge; eigen
 # herkansing en eerlijke mislukking; een knop per automatisch WhatsApp-bericht; betaal- en
 # offerteherinnering via WhatsApp (start zelf een nep-Meta op 2659 en een server op PORT=3159)
+# + 1 dec: ontvangstbevestiging ook bij een goedgekeurde e-mail-aanvraag (echt via nep-Meta), en een
+#   live-achtige server op 3160 die de bevestiging eenmalig aanzet
 node test/whatsapp-route-test.mjs
 # Akkoordknop in offertes (27 nov): link in mail/WhatsApp/herinnering, openen keurt niets goed,
 # de knop wel (factuur-concept, regel in de opdracht, herinnering ingetrokken); start zelf een

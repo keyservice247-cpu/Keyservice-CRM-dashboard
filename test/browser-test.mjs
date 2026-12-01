@@ -1067,6 +1067,46 @@ ok('WhatsApp-stijl: tijd + vinkjes in de bubbel', await page.locator('#cpMsgs .w
 await page.fill('#cpText', '');
 noErr('Live bijwerken tijdens typen');
 
+// WHATSAPP OF E-MAIL IN ÉÉN OOGOPSLAG (1 dec 2026, wens eigenaar): tabbladen in het gesprek
+// (WhatsApp · E-mail · Alles), een e-mail ziet er anders uit dan een appje, en in de lijst
+// staat per gesprek via welke kanalen het loopt. De tab bepaalt ook waarlangs je antwoordt.
+clear();
+{
+  await page.evaluate(async () => {
+    const h = { 'content-type': 'application/json', 'x-ingest-token': 'test123' };
+    await fetch('/api/ingest/email', { method: 'POST', headers: h, body: JSON.stringify({ from: 'Kanaal Proefklant <kanaal-proef@example.nl>', subject: 'Slot voordeur klemt', text: 'Goedemiddag, mijn voordeurslot klemt. Telefoon 06 4777 1234. Adres: Kanaalweg 5, 3901 AB Veenendaal. Groet, Kanaal Proefklant', externalId: 'br-kanaal-mail' }) });
+    const rv = ((await (await fetch('/api/reviews?status=pending&limit=500')).json()).items || []).find((r) => /voordeurslot klemt/.test(JSON.stringify(r)));
+    if (rv) await fetch(`/api/reviews/${rv.id}/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    await fetch('/api/ingest/whatsapp', { method: 'POST', headers: h, body: JSON.stringify({ name: 'Kanaal Proefklant', body: 'Ik stuur u ook even een appje: morgen ben ik de hele dag thuis.\nTelefoon: +31647771234', fromPhone: '+31647771234', externalId: 'br-kanaal-wa' }) });
+  });
+  await page.evaluate(() => loadChats());
+  await page.waitForTimeout(1200);
+  const rijK = page.locator('.chat-item', { hasText: 'Kanaal Proefklant' }).first();
+  ok('Berichten: in de lijst staan bij dit gesprek BEIDE kanalen (groen WhatsApp + blauwe envelop)', await rijK.locator('.ci-kn.wa').count() === 1 && await rijK.locator('.ci-kn.mail').count() === 1);
+  await rijK.click();
+  await page.waitForSelector('#cpTabs', { timeout: 6000 }).catch(() => {});
+  const tabs = await page.evaluate(() => ({ knoppen: [...document.querySelectorAll('#cpTabs [data-cptab]')].map((b) => b.dataset.cptab).join(), aan: document.querySelector('#cpTabs .cp-tab.aan')?.dataset.cptab, n: Object.fromEntries([...document.querySelectorAll('#cpTabs [data-cptab]')].map((b) => [b.dataset.cptab, Number(b.querySelector('.cp-tab-n').textContent)])) }));
+  ok('gesprek: tabbladen WhatsApp · E-mail · Alles met tellers; open op het kanaal waar de klant het laatst schreef (WhatsApp)', tabs.knoppen === 'whatsapp,email,alles' && tabs.aan === 'whatsapp' && tabs.n.whatsapp >= 1 && tabs.n.email >= 1 && tabs.n.alles === tabs.n.whatsapp + tabs.n.email, JSON.stringify(tabs));
+  const waTab = await page.evaluate(() => ({ mails: document.querySelectorAll('#cpMsgs .chat-msg.mail').length, apps: document.querySelectorAll('#cpMsgs .chat-msg.wa').length, kanaal: document.querySelector('.cp-send .cp-kanaal')?.textContent.trim() }));
+  ok('tab WhatsApp: alleen appjes, en je antwoord gaat via WhatsApp', waTab.mails === 0 && waTab.apps >= 1 && /WhatsApp/.test(waTab.kanaal || ''), JSON.stringify(waTab));
+  await page.fill('#cpText', 'nog niet versturen');
+  await page.click('#cpTabs [data-cptab="email"]');
+  await page.waitForFunction(() => document.querySelector('#cpTabs .cp-tab.aan')?.dataset.cptab === 'email', null, { timeout: 6000 }).catch(() => {});
+  const mailTab = await page.evaluate(() => ({ mails: document.querySelectorAll('#cpMsgs .chat-msg.mail').length, apps: document.querySelectorAll('#cpMsgs .chat-msg.wa').length, kop: document.querySelector('#cpMsgs .chat-msg.mail .mail-kop')?.textContent || '', kanaal: document.querySelector('.cp-send .cp-kanaal')?.textContent.trim(), tekst: document.querySelector('#cpText')?.value }));
+  ok('tab E-mail: alleen e-mails, met een kopregel "E-mail · onderwerp", en je antwoord gaat per e-mail', mailTab.mails >= 1 && mailTab.apps === 0 && /E-mail/.test(mailTab.kop) && /Slot voordeur klemt/.test(mailTab.kop) && /e-mail/.test(mailTab.kanaal || ''), JSON.stringify(mailTab));
+  ok('wisselen van tab: je getypte tekst blijft staan', mailTab.tekst === 'nog niet versturen', mailTab.tekst);
+  await page.click('#cpTabs [data-cptab="alles"]');
+  await page.waitForFunction(() => document.querySelector('#cpTabs .cp-tab.aan')?.dataset.cptab === 'alles', null, { timeout: 6000 }).catch(() => {});
+  const alles = await page.evaluate(() => ({ mails: document.querySelectorAll('#cpMsgs .chat-msg.mail').length, apps: document.querySelectorAll('#cpMsgs .chat-msg.wa').length, label: document.querySelectorAll('#cpMsgs .wa-label').length, knop: !!document.querySelector('button#cpKanaal') }));
+  ok('tab Alles: appjes en e-mails samen, elk herkenbaar (WhatsApp-label / e-mailkop), met de kanaal-knop om te kiezen', alles.mails >= 1 && alles.apps >= 1 && alles.label >= 1 && alles.knop, JSON.stringify(alles));
+  // gekozen tab blijft staan bij een live-update
+  await page.evaluate(() => fetch('/api/ingest/whatsapp', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ingest-token': 'test123' }, body: JSON.stringify({ name: 'Kanaal Proefklant', body: 'Nog een appje erachteraan.\nTelefoon: +31647771234', fromPhone: '+31647771234', externalId: 'br-kanaal-wa2' }) }));
+  await page.waitForTimeout(7000);
+  ok('live-update: de gekozen tab blijft staan en de teller loopt mee', await page.evaluate(() => document.querySelector('#cpTabs .cp-tab.aan')?.dataset.cptab === 'alles' && /Nog een appje erachteraan/.test(document.querySelector('#cpMsgs').textContent)));
+  await page.fill('#cpText', '');
+}
+noErr('Berichten: tabbladen WhatsApp / E-mail');
+
 // Telefoonformaat: lijst -> gesprek vult het scherm -> terugknop terug naar de lijst.
 clear();
 await page.setViewportSize({ width: 390, height: 844 });

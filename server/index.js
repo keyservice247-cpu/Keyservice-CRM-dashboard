@@ -583,10 +583,14 @@ function telOngelezenChats(extraMarks) {
 app.get('/api/chats', requireRole('admin', 'assistent', 'monteur'), (req, res) => {
   const mijnKlanten = monteurChatKlanten(req); // null = admin/assistent: alles
   const perKlant = new Map(); // customerId -> samenvatting
+  // Via welke kanalen loopt elk gesprek (1 dec 2026): icoontjes WhatsApp/e-mail in de lijst.
+  const kanalenPer = new Map();
+  const noteerKanaal = (sleutel, k) => { let set = kanalenPer.get(sleutel); if (!set) kanalenPer.set(sleutel, (set = new Set())); set.add(k === 'email' ? 'email' : 'whatsapp'); };
   // extra = { kanaal: 'whatsapp'|'email', outboxId?, status?, result? } — voor de vinkjes
   // (✓ / ✓✓ / ◷ / !) en het kanaal-icoon in de lijst (WhatsApp-stijl, 20 okt 2026).
   const bump = (cid, at, body, uitgaand, extra = {}) => {
     if (!cid) return;
+    noteerKanaal(cid, extra.kanaal);
     const cur = perKlant.get(cid);
     if (!cur || String(at || '').localeCompare(String(cur.lastAt || '')) > 0 || !cur.lastAt) {
       perKlant.set(cid, { lastAt: at, lastBody: body, lastOut: !!uitgaand, ...extra });
@@ -685,7 +689,7 @@ app.get('/api/chats', requireRole('admin', 'assistent', 'monteur'), (req, res) =
     uit.push({
       id: cid, name: c.name || 'Onbekende klant', phone: c.phone || '', email: c.email || '',
       lastAt: v.lastAt || '', lastBody: voorbeeldTekst(v.lastBody), lastOut: v.lastOut,
-      lastKanaal: v.kanaal || 'whatsapp', lastTick: vinkjeVan(v), wacht: wachtend.has(cid),
+      lastKanaal: v.kanaal || 'whatsapp', kanalen: [...(kanalenPer.get(cid) || [v.kanaal || 'whatsapp'])], lastTick: vinkjeVan(v), wacht: wachtend.has(cid),
       unread: ongelezen.get(cid) || 0, orderId: open ? open.id : null, orderTitle: open ? (open.title || '') : '',
     });
   }
@@ -694,7 +698,7 @@ app.get('/api/chats', requireRole('admin', 'assistent', 'monteur'), (req, res) =
     uit.push({
       id: `tel:${p}`, name: v.naam || `Onbekend nummer ${p}`, phone: p,
       lastAt: v.lastAt || '', lastBody: voorbeeldTekst(v.lastBody), lastOut: v.lastOut,
-      lastKanaal: 'whatsapp', lastTick: vinkjeVan(v), wacht: wachtend.has(`tel:${p}`),
+      lastKanaal: 'whatsapp', kanalen: ['whatsapp'], lastTick: vinkjeVan(v), wacht: wachtend.has(`tel:${p}`),
       unread: ongelezen.get(`tel:${p}`) || 0, orderId: null, orderTitle: '', nieuw: true,
     });
   }
@@ -7830,6 +7834,21 @@ app.listen(PORT, () => {
     else delete db().settings.whatsappCloudSend;
     db().settings._waOfficieelV1 = now();
     if (stondUit) logActivity('systeem', 'officiële WhatsApp aangezet', 'klantberichten gaan voortaan alleen via het officiële nummer');
+    saveSoon();
+  }
+  // ONTVANGSTBEVESTIGING VIA WHATSAPP AAN (1 dec 2026, wens eigenaar: "iedereen die een
+  // aanvraag doet moet hetzelfde bericht ook via de officiële WhatsApp krijgen"). Eenmalig op
+  // de live-site (met de officiële koppeling); daarna is uit een bewuste keuze en blijft staan.
+  // Niet in de testomgeving of de tests (daar blijft de standaard: uit).
+  if (!db().settings._waBevestigingAanV1) {
+    db().settings._waBevestigingAanV1 = now();
+    if (cloudConfigured() && !TEST && !demoLoginToegestaan()) {
+      const ar = db().settings.autoReply || (db().settings.autoReply = {});
+      if (!ar.whatsappEnabled) {
+        ar.whatsappEnabled = true;
+        logActivity('systeem', 'ontvangstbevestiging via WhatsApp aangezet', 'elke nieuwe aanvraag krijgt de bevestiging ook via de officiële WhatsApp');
+      }
+    }
     saveSoon();
   }
   setInterval(() => { runCloudOutbox().catch((e) => console.error('[wa-cloud]', e.message)); }, 20 * 1000);

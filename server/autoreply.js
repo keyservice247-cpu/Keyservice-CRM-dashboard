@@ -4,6 +4,7 @@ import { db, id, now, saveSoon, logActivity } from './db.js';
 import { getAutoReply, getEmailSignature } from './settings.js';
 import { sendMail, smtpConfigured } from './connectors/email-smtp.js';
 import { matchPhone, senderPhoneFromText, findCustomerStrong } from './pipeline.js';
+import { isDrsOrder } from './drs-rapport.js';
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 // Lopende kaart = niet afgerond/geannuleerd, niet in de prullenbak, niet ingeklapt.
@@ -19,8 +20,14 @@ export const klantInBehandelingBehalve = (customerId, behalveOrderId) => !!custo
 // de klant al een lopende opdracht heeft. Extra voor WhatsApp:
 //  - NOOIT op een groepsbericht (dat is een doorgestuurde opdracht, geen klant die ons appt);
 //  - het nummer is bij een 1-op-1 appje het ECHTE afzendernummer (nooit een nummer uit de
-//    tekst); bij het eigen websiteformulier het nummer dat de klant zelf invulde; een losse
-//    e-mail krijgt geen appje;
+//    tekst); bij een websiteformulier (direct of via de FormSubmit-mail) het nummer dat de
+//    klant zelf invulde;
+//  - een LOSSE E-MAIL krijgt het appje pas bij GOEDKEUREN (1 dec 2026, wens eigenaar "iedereen
+//    die een aanvraag doet moet het ook via WhatsApp krijgen"): het nummer staat dan op de
+//    opdracht en een mens heeft het gezien. Bij binnenkomst kan het nummer in de tekst van
+//    iemand anders zijn (een beheerder die voor een huurder mailt). Zie
+//    maybeSendWhatsappBevestigingBijGoedkeuren hieronder;
+//  - nooit bij DRS (groep of DRS-mail: dat is de klant van DRS) of bij een tussenpersoon;
 //  - alleen een Nederlands mobiel nummer; hooguit één bevestiging per nummer per uur;
 //  - het bericht gaat via de GEWONE wachtrij (snelheidsrem, dubbelfilter, pauzeknop en de
 //    officiële route gelden dus ook hier) — er is geen eigen verzendpad.
@@ -34,40 +41,65 @@ export function maybeSendWhatsappBevestiging(result) {
   if (!['pending', 'auto_approved'].includes(review.status)) return null;
   const msg = (db().messages || []).find((m) => m.id === review.messageId);
   if (!msg || msg.autoRepliedWa || msg.teruggevonden) return null;
-  if (msg.group || review.group) return null;
-  // Een losse e-mail krijgt GEEN appje: het nummer zou daar uit de tekst komen en kan van iemand
-  // anders zijn (een beheerder die voor een huurder mailt). Alleen het eigen websiteformulier telt,
-  // want daar vult de klant zijn nummer zelf in.
-  if (review.channel !== 'whatsapp' && msg.mailbox !== 'website-direct') return null;
+  if (msg.group || review.group || review.drsBron) return null;
+  const opdracht = review.orderId ? (db().orders || []).find((o) => o.id === review.orderId) : null;
+  // Een losse e-mail (geen websiteformulier) wacht tot iemand hem goedkeurt — behalve als hij
+  // al automatisch is goedgekeurd: dan staat de opdracht er al en gaat het via dezelfde weg.
+  if (review.channel !== 'whatsapp' && !msg.formLead && msg.mailbox !== 'website-direct') {
+    return opdracht ? maybeSendWhatsappBevestigingBijGoedkeuren(opdracht, review) : null;
+  }
   const ruw = review.channel === 'whatsapp' ? (msg.fromPhone || senderPhoneFromText(msg.body)) : ((review.suggestion || {}).customerPhone || '');
-  const tel = matchPhone(ruw);
+  return zetWaBevestigingKlaar({ cfg, review, msg, order: opdracht, ruw });
+}
+
+// Gedeeld door binnenkomst en goedkeuren: de laatste controles en het wachtrij-item.
+function zetWaBevestigingKlaar({ cfg, review, msg, order, ruw }) {
+  const tel = matchPhone(ruw || '');
   if (!MOBIEL_NL.test(tel)) return null;
   const uurGeleden = Date.now() - 3600000;
   if ((db().outbox || []).some((x) => x.by === 'ontvangstbevestiging' && matchPhone(x.phone) === tel && new Date(x.createdAt).getTime() > uurGeleden)) return null;
-  const cust = findCustomerStrong({ phone: tel, email: '' });
-  if (cust && (review.mergedIntoOrder || klantInBehandelingBehalve(cust.id, review.orderId || null))) {
+  const cust = (order && order.customerId && (db().customers || []).find((c) => c.id === order.customerId)) || findCustomerStrong({ phone: tel, email: '' });
+  if (cust && (review.mergedIntoOrder || klantInBehandelingBehalve(cust.id, (order && order.id) || review.orderId || null))) {
     review.autoReplySkippedWa = 'klant al in behandeling (lopende opdracht)';
     logActivity('systeem', 'ontvangstbevestiging via WhatsApp overgeslagen', 'klant heeft al een lopende opdracht');
     saveSoon();
     return null;
   }
   const body = cfg.whatsappBody;
-  const item = { id: id('out'), kind: 'whatsapp_customer', phone: tel, group: '__klant_dm__', text: body, orderId: review.orderId || undefined, status: 'queued', createdAt: now(), by: 'ontvangstbevestiging' };
+  const item = { id: id('out'), kind: 'whatsapp_customer', phone: tel, group: '__klant_dm__', text: body, orderId: (order && order.id) || review.orderId || undefined, customerId: cust ? cust.id : undefined, status: 'queued', createdAt: now(), by: 'ontvangstbevestiging' };
   db().outbox = db().outbox || [];
   db().outbox.unshift(item);
-  msg.autoRepliedWa = { at: now(), to: tel, body };
-  // Is de opdracht al aangemaakt (automatisch goedgekeurd)? Dan meteen zichtbaar in het gesprek.
-  if (review.orderId) {
-    const order = (db().orders || []).find((o) => o.id === review.orderId);
-    if (order && !order.autoRepliedWa) {
-      order.thread = order.thread || [];
-      order.thread.push({ id: id('thr'), channel: 'whatsapp', outgoing: true, autoReply: true, sender: 'Keyservice (automatische bevestiging)', body, at: now(), outboxId: item.id });
-      order.autoRepliedWa = { at: now() };
-    }
+  if (msg) msg.autoRepliedWa = { at: now(), to: tel, body };
+  // Staat de opdracht er al? Dan meteen zichtbaar in het gesprek.
+  if (order && !order.autoRepliedWa) {
+    order.thread = order.thread || [];
+    order.thread.push({ id: id('thr'), channel: 'whatsapp', outgoing: true, autoReply: true, sender: 'Keyservice (automatische bevestiging)', body, at: now(), outboxId: item.id });
+    order.autoRepliedWa = { at: now(), to: tel };
   }
-  logActivity('systeem', 'ontvangstbevestiging via WhatsApp klaargezet', 'nieuwe aanvraag');
+  logActivity('systeem', 'ontvangstbevestiging via WhatsApp klaargezet', review.channel === 'whatsapp' ? 'nieuwe aanvraag via WhatsApp' : (msg && (msg.formLead || msg.mailbox === 'website-direct') ? 'nieuwe aanvraag via de website' : 'aanvraag per e-mail (bij goedkeuren)'));
   saveSoon();
   return item;
+}
+
+// BIJ GOEDKEUREN (1 dec 2026): wie per e-mail een aanvraag deed — of bij binnenkomst om een
+// andere reden geen appje kreeg — krijgt de WhatsApp-bevestiging zodra een mens de aanvraag
+// goedkeurt, naar het nummer op de opdracht (door een mens gezien). Zelfde regels als bij
+// binnenkomst, plus: niet bij DRS, niet bij een tussenpersoon, niet bij een oude aanvraag
+// (> 72 uur, zelfde grens als de mail) en nooit twee keer.
+export function maybeSendWhatsappBevestigingBijGoedkeuren(order, review) {
+  const cfg = getAutoReply();
+  if (!cfg.whatsappEnabled || !order || !review) return null;
+  if (order.autoRepliedWa || review.mergedIntoOrder) return null;
+  if (review.group || review.drsBron || isDrsOrder(order)) return null;
+  if (order.tussenpersoonHint) return null;
+  const msg = (db().messages || []).find((m) => m.id === review.messageId) || null;
+  if (msg && (msg.autoRepliedWa || msg.group || msg.teruggevonden)) return null;
+  if (review.createdAt && (Date.now() - new Date(review.createdAt).getTime()) > 72 * 3600000) return null;
+  const cust = (db().customers || []).find((c) => c.id === order.customerId) || {};
+  const ruw = review.channel === 'whatsapp' && msg
+    ? (msg.fromPhone || senderPhoneFromText(msg.body))
+    : ((order.intake && order.intake.phone) || cust.phone || '');
+  return zetWaBevestigingKlaar({ cfg, review, msg, order, ruw });
 }
 
 export async function maybeSendAutoReply(result) {
@@ -154,6 +186,8 @@ export async function maybeSendAutoReply(result) {
 // (door de mens gecontroleerd)? Stuur de bevestiging dan alsnog. Zo krijgt een
 // goedgekeurde e-mail-lead ALTIJD een ontvangstbevestiging.
 export async function maybeSendConfirmationOnApprove(order, review) {
+  // WhatsApp heeft een eigen schakelaar en eigen regels; een fout daar raakt de mail nooit.
+  try { maybeSendWhatsappBevestigingBijGoedkeuren(order, review); } catch (e) { console.error('[bevestiging] WhatsApp bij goedkeuren mislukt:', e.message); }
   try {
     const cfg = getAutoReply();
     if (!cfg.enabled || !smtpConfigured()) return;

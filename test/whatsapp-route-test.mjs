@@ -225,6 +225,27 @@ try {
   ok('eenmalige inhaalslag zet de twee foto\'s alsnog op de lopende opdracht', ih.status === 200 && ih.json.fotos === 2 && ((await haalOrder(inh.id)).attachments || []).length === 2, JSON.stringify(ih.json));
   ok('nog een keer draaien voegt niets dubbel toe', (await api('POST', '/api/whatsapp/test-fotos-inhaal', {})).json.fotos === 0 && ((await haalOrder(inh.id)).attachments || []).length === 2 && ((await haalOrder(oFoto.id)).attachments || []).length === 4);
 
+  // ---------- ONTVANGSTBEVESTIGING VOOR IEDEREEN (1 dec 2026, wens eigenaar) ----------
+  console.log('\n== Ontvangstbevestiging: ook een e-mail-aanvraag krijgt het appje (via Meta) ==');
+  {
+    const ar = (await api('GET', '/api/settings')).json.autoReply;
+    ok('in de tests (demo-login) blijft de bevestiging standaard uit — alleen de live-site zet hem eenmalig aan', ar.whatsappEnabled === false, JSON.stringify(ar.whatsappEnabled));
+    await api('PATCH', '/api/settings', { autoReply: { ...ar, whatsappEnabled: true } });
+    await api('POST', '/api/ingest/email', { from: 'Mail Klant <mailklant-e2e@example.nl>', subject: 'Cilinder vervangen', text: 'Goedemiddag, wilt u mijn cilinder vervangen? Mijn nummer is 06 1235 0001. Adres: Dorpsweg 3, 3911 AA Rhenen.', externalId: 'wab-e2e' }, true);
+    const bev = async () => (await heleWachtrij()).filter((x) => x.by === 'ontvangstbevestiging' && /612350001/.test(x.phone || ''));
+    ok('bij binnenkomst van de e-mail nog geen appje', (await bev()).length === 0);
+    const rv = ((await api('GET', '/api/reviews?status=pending&limit=500')).json.items || []).find((r) => /cilinder vervangen/i.test(JSON.stringify(r)));
+    const goedE = rv ? await api('POST', `/api/reviews/${rv.id}/approve`, {}) : null;
+    const [item] = await bev();
+    ok('na goedkeuren staat er precies één bevestiging klaar', !!goedE && goedE.status === 200 && (await bev()).length === 1, JSON.stringify(item || {}).slice(0, 200));
+    const voor = ontvangen.length;
+    await ronde();
+    const naarMeta = ontvangen.slice(voor).filter((m) => /31612350001/.test(m.naar || ''));
+    ok('het appje gaat via de OFFICIËLE WhatsApp (Meta) de deur uit', naarMeta.length === 1 && !!item && (await vind(item.id)).status === 'sent', JSON.stringify({ meta: naarMeta, st: item && (await vind(item.id)).status }));
+    ok('en nooit via het wegwerpnummer (bridge)', !((await api('GET', '/api/outbox', null, true)).json || []).some((o) => /612350001/.test(o.phone || '')));
+    await api('PATCH', '/api/settings', { autoReply: { ...ar, whatsappEnabled: false } });
+  }
+
   console.log('\n== Rechten ==');
   const lm = await login('ahmed@keyservice.nl', 'ahmed123');
   ok('monteur mag de knoppen niet omzetten', lm.status === 200 && [401, 403].includes((await api('POST', '/api/whatsapp/automatisch', { soort: 'betaal', aan: true })).status));
@@ -233,5 +254,37 @@ try {
   failed++; bad.push(`test brak af: ${e.message}`); console.log(e.stack); console.log(log.slice(-1500));
 }
 stop();
+
+// ---------- Live-site: de bevestiging via WhatsApp gaat EENMALIG aan (1 dec 2026) ----------
+// Een server zoals de live-site: officiële koppeling ingesteld, géén demo-login, eigen beheerder.
+console.log('\n== Live-site: ontvangstbevestiging via WhatsApp eenmalig aan, daarna blijft de keuze staan ==');
+{
+  const P2 = 3160; const B2 = `http://127.0.0.1:${P2}`; const D2 = mkdtempSync(join(tmpdir(), 'crm-wabev-'));
+  const WW = 'Proef-Wachtwoord-2026!';
+  const start2 = () => spawn('node', ['server/index.js'], {
+    env: { ...process.env, PORT: String(P2), DATA_DIR: D2, INGEST_TOKEN: 'y'.repeat(30), SESSION_SECRET: 'een-echt-geheim-van-de-proefserver', DEMO_LOGIN: '',
+      ADMIN_EMAIL: 'baas@voorbeeld.test', ADMIN_PASSWORD: WW,
+      WHATSAPP_CLOUD_TOKEN: 'nep-token', WHATSAPP_PHONE_ID: 'PID', WHATSAPP_APP_SECRET: SECRET, WHATSAPP_CLOUD_API_TEST: 'http://127.0.0.1:9',
+      OMGEVING: '', SMTP_HOST: '', IMAP_HOST: '', ANTHROPIC_API_KEY: '', APP_URL: B2 },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const wacht = async () => { for (let i = 0; i < 80; i++) { try { if ((await fetch(`${B2}/api/pulse`)).status) return; } catch { /* nog niet op */ } await slaap(250); } };
+  let ck = '';
+  const a2 = async (method, path, body) => { const r = await fetch(B2 + path, { method, headers: { 'content-type': 'application/json', cookie: ck }, body: body ? JSON.stringify(body) : undefined }); const sc = r.headers.get('set-cookie'); if (sc) ck = sc.split(';')[0]; let j = null; try { j = await r.json(); } catch { /* geen json */ } return { status: r.status, json: j }; };
+  try {
+    let s2 = start2(); await wacht();
+    await a2('POST', '/api/login', { email: 'baas@voorbeeld.test', password: WW });
+    const aan = (await a2('GET', '/api/settings')).json?.autoReply || {};
+    ok('live-site met de officiële koppeling: de bevestiging via WhatsApp staat na de update AAN', aan.whatsappEnabled === true, JSON.stringify(aan.whatsappEnabled));
+    const logb = (await a2('GET', '/api/activity')).json;
+    ok('en dat staat in het logboek', JSON.stringify(logb || '').includes('ontvangstbevestiging via WhatsApp aangezet'));
+    await a2('PATCH', '/api/settings', { autoReply: { ...aan, whatsappEnabled: false } });
+    s2.kill(); await slaap(1500);
+    s2 = start2(); await wacht(); ck = '';
+    await a2('POST', '/api/login', { email: 'baas@voorbeeld.test', password: WW });
+    ok('zet de beheerder hem daarna uit, dan blijft hij uit (ook na een herstart)', (await a2('GET', '/api/settings')).json?.autoReply?.whatsappEnabled === false);
+    s2.kill();
+  } catch (e) { failed++; bad.push(`live-proef brak af: ${e.message}`); }
+}
 console.log(`\n${failed === 0 ? '✅' : '❌'} ${passed} geslaagd, ${failed} gefaald${bad.length ? ':\n  - ' + bad.join('\n  - ') : ''}`);
 process.exit(failed === 0 ? 0 : 1);

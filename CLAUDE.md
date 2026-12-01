@@ -666,6 +666,37 @@ eigenaar 23 nov: de roadmap uitvoeren, ALLES EERST OP DE TESTOMGEVING, `main` pa
   (twee dagen later; alleen met CAMPAGNE_TEST=1 + demo-login). Campagnes staan op de live-site nog
   steeds UIT tot de eigenaar ze aanzet. Tests: campagne-test 122 (+18), browser +1.
   Stand 28 nov 2026: 34 serversuites 1.830 + browser 550 + browser-rechten 23 = 2.403, 0 fouten.
+- **ONTVANGSTBEVESTIGING VIA WHATSAPP VOOR IEDEREEN + KANALEN IN BERICHTEN (1 dec 2026, wens
+  eigenaar: "iedereen die een aanvraag doet moet hetzelfde bericht ook via de officiële WhatsApp
+  krijgen" en "in Berichten duidelijk zien of een gesprek via WhatsApp of e-mail loopt"):**
+  (1) WIE KRIJGT HET APPJE (autoreply.js; alles via de gewone wachtrij → officiële route, nooit de
+  bridge): 1-op-1 appje → meteen, naar het ECHTE afzendernummer; websiteformulier → meteen, naar het
+  ingevulde nummer — nu ook als hij alleen via de FormSubmit-MAIL binnenkwam (`message.formLead`,
+  gezet in de pipeline bij `isFormLead`); LOSSE E-MAIL → pas bij GOEDKEUREN
+  (`maybeSendWhatsappBevestigingBijGoedkeuren`, aangeroepen vanuit `maybeSendConfirmationOnApprove`,
+  dus los goedkeuren én bulk; automatisch goedgekeurd = meteen via dezelfde functie) naar het nummer
+  op de opdracht (intake → klant), omdat een mens het nummer dan heeft gezien. NOOIT: groep, DRS
+  (groep, DRS-mail `review.drsBron`, `isDrsOrder`), tussenpersoon (`order.tussenpersoonHint`),
+  samengevoegd of klant met een lopende opdracht, teruggevonden/oude aanvraag (> 72 u), geen 06,
+  of al een bevestiging (`msg.autoRepliedWa`/`order.autoRepliedWa`; max 1 per nummer per uur).
+  Gedeelde laatste stap `zetWaBevestigingKlaar` (item draagt nu ook `customerId`). Uitleg in de
+  kaart ontvangstbevestiging en in `WHATSAPP_AUTO` bijgewerkt.
+  (2) EENMALIG AAN OP DE LIVE-SITE (`settings._waBevestigingAanV1`): alleen met de officiële
+  koppeling, niet in de testomgeving en niet met de demo-login; logboekregel. Zet de beheerder hem
+  daarna uit, dan blijft hij uit.
+  (3) BERICHTEN: in elk gesprek tabbladen WhatsApp · E-mail · Alles met tellers (`#cpTabs`,
+  `[data-cptab]`, `_chatTab` per gesprek, de open tab staat in `pane.dataset.tab` en blijft bij
+  live-updates staan). Standaard = het kanaal waarop de klant het laatst schreef. De TAB BEPAALT
+  HET KANAAL VAN JE ANTWOORD (WhatsApp-tab = appje, E-mail-tab = e-mail; alleen in Alles de
+  kanaal-knop `#cpKanaal`); tab wisselen bouwt het venster opnieuw op, getypte tekst blijft via het
+  concept. Een e-mail heeft een eigen look (`.chat-msg.mail`: witte kaart met blauwe rand + kopregel
+  "E-mail · onderwerp"), in Alles krijgen appjes een label "WhatsApp". Lijst: per gesprek groen
+  WhatsApp-icoon en/of blauwe envelop (`.ci-kanalen`; GET /api/chats geeft `kanalen` mee). Onbekend
+  nummer (tel:) = alleen WhatsApp, geen tabs.
+  Tests: scenarios 142 (+7), whatsapp-route-test 55 (+8: e-mail → goedkeuren → appje echt via
+  nep-Meta, nooit via de bridge; live-achtige server zet hem eenmalig aan en de uit-keuze overleeft
+  een herstart), browser +8.
+  Stand 1 dec 2026: 34 serversuites 1.845 + browser 558 + browser-rechten 23 = 2.426, 0 fouten.
 
 ## AI-IDEEËN DIE DE EIGENAAR AANSPREKEN (24 nov 2026 — bewaren, nog NIET bouwen)
 Eigenaar: "dit zijn veel betere ideeën, onthouden". Eerdere voorstellen over typwerk besparen

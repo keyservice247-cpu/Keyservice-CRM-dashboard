@@ -571,7 +571,7 @@ export const getAutoMailDisclaimer = () => getAutoReply().disclaimer;
 // precies ÉÉN waarheid, en blijft een ouder scherm gewoon werken.
 // Standaard: wat al via WhatsApp ging blijft zo; wat nieuw is staat uit tot iemand het aanzet.
 export const WHATSAPP_AUTO = [
-  { key: 'ontvangst', naam: 'Ontvangstbevestiging', uitleg: 'Het automatische antwoord op een nieuwe aanvraag (eigen appje of websiteformulier).' },
+  { key: 'ontvangst', naam: 'Ontvangstbevestiging', uitleg: 'Het automatische antwoord op elke nieuwe aanvraag: meteen bij een appje of het websiteformulier, bij een losse e-mail zodra de aanvraag is goedgekeurd. Nooit bij DRS.' },
   { key: 'afspraak', naam: 'Afspraakbevestiging', uitleg: 'Zodra een afspraak wordt ingepland of verzet.' },
   { key: 'annulering', naam: 'Afspraak geannuleerd', uitleg: 'Als een afspraak wordt geannuleerd.' },
   { key: 'herinnering', naam: 'Afspraakherinnering', uitleg: 'Een dag (of het ingestelde aantal uren) voor de afspraak.' },

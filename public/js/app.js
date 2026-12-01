@@ -680,6 +680,10 @@ let _chatActive = null;         // customerId van het open gesprek
 let _chatList = [];             // laatste lijst (voor naam/kaart in de kop)
 let _lastChatListHtml = '';     // geknipper-vangrail (zelfde patroon als het bord)
 let _lastChatMsgsHtml = '';
+// TABBLADEN IN HET GESPREK (1 dec 2026, wens eigenaar "duidelijk zien of het gesprek via WhatsApp
+// of via e-mail loopt"): per gesprek de gekozen tab — 'whatsapp' | 'email' | 'alles'. De tab
+// bepaalt ook waarlangs je antwoord gaat (WhatsApp-tab = appje, E-mail-tab = e-mail).
+const _chatTab = {};
 function chatStatusChip(s) {
   if (s === 'queued') return '<span class="inv-st verzonden" title="Staat klaar; de wachtrij verstuurt hem zo">wachtrij</span>';
   if (s === 'sent') return '<span class="inv-st betaald" title="Verstuurd">✓</span>';
@@ -800,11 +804,14 @@ function tekenChatLijst(list) {
   const rij = (c) => {
     const ongelezen = c.unread > 0;
     const kanaal = !c.lastOut && c.lastKanaal === 'email' ? `<span class="ci-kanaal" title="E-mail">${icon('mail', 13)}</span>` : '';
+    // Via welk kanaal loopt dit gesprek? Groen WhatsApp-icoon en/of blauwe envelop.
+    const kn = Array.isArray(c.kanalen) && c.kanalen.length ? c.kanalen : [c.lastKanaal || 'whatsapp'];
+    const kanalen = `<span class="ci-kanalen">${kn.includes('whatsapp') ? `<span class="ci-kn wa" title="WhatsApp">${icon('whatsapp', 12)}</span>` : ''}${kn.includes('email') ? `<span class="ci-kn mail" title="E-mail">${icon('mail', 12)}</span>` : ''}</span>`;
     return `
     <button type="button" class="chat-item${ongelezen ? ' ongelezen' : ''}${c.wacht ? ' wacht' : ''}${c.id === _chatActive ? ' active' : ''}" data-cid="${esc(c.id)}">
       ${chatAvatarHTML(c)}
       <span class="ci-main">
-        <span class="ci-top"><span class="ci-name">${esc(c.name)}</span><span class="ci-time">${esc(chatTijd(c.lastAt))}</span></span>
+        <span class="ci-top"><span class="ci-name">${esc(c.name)}</span>${kanalen}<span class="ci-time">${esc(chatTijd(c.lastAt))}</span></span>
         <span class="ci-bottom"><span class="ci-last">${chatVinkjeHTML(c)}${kanaal}${esc(c.lastBody || '')}</span>${ongelezen ? `<span class="chat-unread" aria-label="${c.unread} ongelezen">${c.unread}</span>` : (c.wacht ? '<span class="ci-wacht" title="De klant wacht op een antwoord">wacht</span>' : '')}</span>
         ${c.orderTitle ? `<span class="ci-order">${icon('tag', 11)} ${esc(c.orderTitle)}</span>` : (c.nieuw ? '<span class="ci-order ci-nieuw">nieuw nummer — nog geen klant</span>' : '')}
       </span>
@@ -1274,7 +1281,31 @@ async function renderChatPane(scrollDown) {
   try { h = await api(histUrl); } catch { return; }
   if (doel !== _chatActive) return; // verouderd antwoord — inmiddels ander gesprek open
   const info = _chatList.find((c) => c.id === _chatActive) || {};
-  const msgs = (h.items || []).filter((t) => t.channel !== 'systeem');
+  const alleMsgs = (h.items || []).filter((t) => t.channel !== 'systeem');
+  const isMail = (t) => t.channel === 'email';
+  const heeftTel = String(info.phone || h.customer?.phone || '').replace(/\D/g, '').length >= 6;
+  const heeftMail = /@/.test(String(info.email || h.customer?.email || ''));
+  const isTelChat = _chatActive.startsWith('tel:');
+  const laatsteIn = [...alleMsgs].reverse().find((t) => !t.outgoing);
+  const aantalWa = alleMsgs.filter((t) => !isMail(t)).length;
+  const aantalMail = alleMsgs.filter(isMail).length;
+  // Welke tab? Gekozen → anders het kanaal waar de klant het laatst op schreef → anders het
+  // enige kanaal met berichten. Een onbekend nummer (tel:) is altijd WhatsApp.
+  // Staat dit gesprek al open, dan blijft de tab staan (ook als er intussen een bericht via het
+  // andere kanaal binnenkomt) — anders zou de verstuurbalk niet meer bij de tab passen.
+  let tab = isTelChat ? 'whatsapp' : (pane.dataset.chat === _chatActive && pane.dataset.tab) || _chatTab[_chatActive];
+  if (!['whatsapp', 'email', 'alles'].includes(tab)) {
+    tab = laatsteIn ? (isMail(laatsteIn) ? 'email' : 'whatsapp')
+      : aantalMail && !aantalWa ? 'email'
+      : aantalWa ? 'whatsapp'
+      : heeftTel ? 'whatsapp' : heeftMail ? 'email' : 'alles';
+  }
+  const msgs = tab === 'whatsapp' ? alleMsgs.filter((t) => !isMail(t)) : tab === 'email' ? alleMsgs.filter(isMail) : alleMsgs;
+  const tabsHtml = isTelChat ? '' : `<div class="cp-tabs" id="cpTabs" role="tablist">${[
+    ['whatsapp', icon('whatsapp', 13), 'WhatsApp', aantalWa],
+    ['email', icon('mail', 13), 'E-mail', aantalMail],
+    ['alles', '', 'Alles', alleMsgs.length],
+  ].map(([k, ic, naam, n]) => `<button type="button" role="tab" class="cp-tab cp-tab-${k}${tab === k ? ' aan' : ''}" data-cptab="${k}" aria-selected="${tab === k}">${ic}<span>${naam}</span><span class="cp-tab-n">${n}</span></button>`).join('')}</div>`;
   // WhatsApp-stijl: tijd + bezorgvinkjes ÍN de bubbel (rechtsonder), net als in de app.
   const tikjes = (t) => {
     if (!t.outgoing) return '';
@@ -1294,14 +1325,25 @@ async function renderChatPane(scrollDown) {
     const uit = !!t.outgoing;
     // Kaart-label alleen als het bericht bij een kaart hoort — klein, boven de bubbel.
     const label = t.orderTitle ? `<div class="chat-meta"><a href="#" class="cp-orderlink" data-oid="${esc(t.orderId)}">${icon('tag', 11)} ${esc(t.orderTitle.slice(0, 44))}</a></div>` : '';
-    const kanaal = (t.channel === 'email') ? `<div class="chat-meta" ${uit ? 'style="justify-content:flex-end"' : ''}>${sourceIcon('email')} via e-mail</div>` : '';
+    // E-mail ziet er anders uit dan een appje: kopregel met envelop + onderwerp in de bubbel.
+    const mailKop = isMail(t) ? `<div class="mail-kop">${icon('mail', 12)} <strong>E-mail</strong>${t.subject ? ` · ${esc(String(t.subject).slice(0, 90))}` : ''}</div>` : '';
+    const kanaal = (tab === 'alles' && !isMail(t)) ? `<div class="chat-meta wa-label" ${uit ? 'style="justify-content:flex-end"' : ''}>${icon('whatsapp', 11)} WhatsApp</div>` : '';
     // Leeg bericht zonder bijlage (15 sep 2026): een oud emoji-duimpje (reactie) of
     // een sticker kwam binnen zonder tekst → wit vakje. Nieuwe reacties krijgen op de
     // server tekst; voor de oude staat hier tenminste een uitleg.
     const inhoud = q.text || (t.attachments && t.attachments.length ? '' : '<span class="muted">(bericht zonder tekst, bv. een emoji-reactie of sticker — kijk op de telefoon)</span>');
-    const bubble = `<div class="chat-bubble" title="${esc((t.sender || '') + (t.waResult ? ' — ' + t.waResult : ''))}">${q.text ? esc(q.text) : inhoud}${q.quoted ? `<button type="button" class="quote-toggle">${icon('message', 11)} toon eerdere berichten</button><div class="quoted-block" hidden>${esc(q.quoted)}</div>` : ''}${t.attachments && t.attachments.length ? `<div class="attach-grid" style="margin-top:8px">${attachmentsHTML(t.attachments)}</div>` : ''}<span class="wa-meta">${klok(t.at)} ${tikjes(t)}</span></div>`;
-    return `<div class="chat-msg ${uit ? 'out' : 'in'}">${label}${kanaal}${bubble}${foutregel(t)}</div>`;
-  }).join('') : '<div class="muted small" style="padding:14px">Nog geen berichten met deze klant.</div>';
+    const bubble = `<div class="chat-bubble" title="${esc((t.sender || '') + (t.waResult ? ' — ' + t.waResult : ''))}">${mailKop}${q.text ? esc(q.text) : inhoud}${q.quoted ? `<button type="button" class="quote-toggle">${icon('message', 11)} toon eerdere berichten</button><div class="quoted-block" hidden>${esc(q.quoted)}</div>` : ''}${t.attachments && t.attachments.length ? `<div class="attach-grid" style="margin-top:8px">${attachmentsHTML(t.attachments)}</div>` : ''}<span class="wa-meta">${klok(t.at)} ${tikjes(t)}</span></div>`;
+    return `<div class="chat-msg ${uit ? 'out' : 'in'}${isMail(t) ? ' mail' : ' wa'}">${label}${kanaal}${bubble}${foutregel(t)}</div>`;
+  }).join('') : `<div class="muted small cp-leeg" style="padding:14px">${tab === 'whatsapp' ? `Nog geen WhatsApp-berichten met deze klant.${aantalMail ? ' Het gesprek loopt via e-mail — zie het tabblad E-mail.' : ''}` : tab === 'email' ? `Nog geen e-mails met deze klant.${aantalWa ? ' Het gesprek loopt via WhatsApp — zie het tabblad WhatsApp.' : ''}` : 'Nog geen berichten met deze klant.'}</div>`;
+  // Tabbladen staan los van de berichten, zodat de tellers live meelopen zonder de verstuurbalk te raken.
+  const bindTabs = () => {
+    $$('#cpTabs [data-cptab]').forEach((b) => b.onclick = () => {
+      if (b.dataset.cptab === tab) return;
+      _chatTab[doel] = b.dataset.cptab;
+      delete pane.dataset.chat;   // helemaal opnieuw opbouwen: de verstuurbalk volgt de tab (getypte tekst blijft via het concept)
+      renderChatPane(true);
+    });
+  };
 
   const bindMsgs = () => {
     const boxEl = $('#cpMsgs');
@@ -1315,6 +1357,8 @@ async function renderChatPane(scrollDown) {
   // verstuurbalk blijven onaangeraakt, dus je getypte tekst en je cursor blijven
   // gewoon staan terwijl nieuwe berichten binnenstromen (net als in WhatsApp zelf).
   if (pane.dataset.chat === _chatActive) {
+    const tabsEl = $('#cpTabs');
+    if (tabsEl && tabsHtml && tabsEl.outerHTML !== tabsHtml) { tabsEl.outerHTML = tabsHtml; bindTabs(); }
     if (msgsHtml !== _lastChatMsgsHtml) {
       const box = $('#cpMsgs');
       const stondOnderaan = !box || (box.scrollHeight - box.scrollTop - box.clientHeight < 80);
@@ -1331,24 +1375,28 @@ async function renderChatPane(scrollDown) {
   }
 
   // Ander gesprek (of eerste keer): alles opbouwen.
-  // KANAALKEUZE (15 aug): een gesprek dat via e-mail liep mag nooit stiekem een
-  // WhatsApp-appje worden. Standaard = het kanaal van het LAATSTE klantbericht;
-  // met beide contactgegevens kun je wisselen via de kanaal-knop in de balk.
-  const heeftTel = String(info.phone || '').replace(/\D/g, '').length >= 6;
-  const heeftMail = /@/.test(String(info.email || ''));
-  const isTelChat = _chatActive.startsWith('tel:');
-  const laatsteIn = [...msgs].reverse().find((t) => !t.outgoing);
+  // KANAALKEUZE: een gesprek dat via e-mail liep mag nooit stiekem een WhatsApp-appje worden.
+  // In de tab WhatsApp of E-mail gaat je antwoord via DAT kanaal; in Alles kies je met de
+  // kanaal-knop (standaard het kanaal van het laatste klantbericht).
   let kanaal = isTelChat ? 'whatsapp'
+    : tab === 'whatsapp' ? (heeftTel ? 'whatsapp' : '')
+    : tab === 'email' ? (heeftMail ? 'email' : '')
     : (laatsteIn?.channel === 'email' && heeftMail) ? 'email'
     : heeftTel ? 'whatsapp'
     : heeftMail ? 'email' : '';
   // Monteur leest mee maar typt niet zelf — versturen gaat via de kaart-knoppen.
   const magTypen = state.me?.role !== 'monteur';
-  const kanSturen = magTypen && (isTelChat || heeftTel || heeftMail);
+  const kanSturen = magTypen && (isTelChat || !!kanaal);
   const initiaal = String(info.name || h.customer?.name || '?').trim().charAt(0).toUpperCase() || '?';
-  const kanaalKnopHtml = (!isTelChat && heeftTel && heeftMail)
+  const kanaalKnopHtml = (!isTelChat && tab === 'alles' && heeftTel && heeftMail)
     ? `<button type="button" class="cp-kanaal" id="cpKanaal" title="Wissel tussen WhatsApp en e-mail"></button>`
-    : (!isTelChat && kanaal === 'email') ? '<span class="cp-kanaal vast">e-mail</span>' : (kanSturen ? '<span class="cp-kanaal vast" title="Deze klant heeft alleen een telefoonnummer">WhatsApp</span>' : '');
+    : kanaal === 'email' ? `<span class="cp-kanaal vast mail" title="Je antwoord gaat per e-mail${info.email ? ` naar ${esc(info.email)}` : ''}">${icon('mail', 12)} e-mail</span>`
+    : kanSturen ? `<span class="cp-kanaal vast" title="Je antwoord gaat via de officiële WhatsApp">${icon('whatsapp', 12)} WhatsApp</span>` : '';
+  const geenKanaalTekst = !magTypen
+    ? 'Meelezen — versturen gaat via de knoppen op de opdracht (Onderweg, Factuur/Offerte, Review).'
+    : tab === 'whatsapp' ? 'Geen telefoonnummer bekend — vul dat eerst in bij de klantgegevens, of antwoord in het tabblad E-mail.'
+    : tab === 'email' ? 'Geen e-mailadres bekend — vul dat eerst in bij de klantgegevens, of antwoord in het tabblad WhatsApp.'
+    : 'Deze klant heeft geen telefoonnummer of e-mailadres — vul dat eerst in bij de klantgegevens.';
   pane.innerHTML = `
     <div class="cp-head">
       <button type="button" class="btn btn-sm cp-back" id="cpBack" title="Terug naar de lijst">←</button>
@@ -1356,18 +1404,19 @@ async function renderChatPane(scrollDown) {
       <div class="cp-who"><strong>${esc(info.name || h.customer?.name || 'Klant')}</strong>${info.phone ? `<span class="muted small"> · ${esc(info.phone)}</span>` : ''}</div>
       ${info.orderId ? `<button type="button" class="btn btn-sm" id="cpCard">${icon('tag', 12)} Opdracht</button>` : ''}
     </div>
+    ${tabsHtml}
     ${info.wacht && magTypen ? `<div class="cp-wacht" id="cpWacht"><span>${icon('clock', 13)} De klant wacht op een antwoord</span><button type="button" class="btn btn-sm" id="cpAfgehandeld" title="Geen antwoord nodig — haal hem uit &quot;Wacht op antwoord&quot;">✓ Afgehandeld</button></div>` : ''}
-    <div class="cp-msgs" id="cpMsgs">${msgsHtml}</div>
+    <div class="cp-msgs cp-msgs-${tab}" id="cpMsgs">${msgsHtml}</div>
     <div class="cp-send">
       ${kanSturen
         ? `${kanaalKnopHtml}<textarea id="cpText" rows="1"></textarea><button class="btn cp-sendbtn" id="cpSend" title="Versturen">${icon('reply', 16)}</button>`
-        : (magTypen
-          ? '<div class="muted small">Deze klant heeft geen telefoonnummer of e-mailadres — vul dat eerst in bij de klantgegevens.</div>'
-          : '<div class="muted small">Meelezen — versturen gaat via de knoppen op de opdracht (Onderweg, Factuur/Offerte, Review).</div>')}
+        : `<div class="muted small">${geenKanaalTekst}</div>`}
     </div>`;
   pane.dataset.chat = _chatActive;
+  pane.dataset.tab = tab;
   _lastChatMsgsHtml = msgsHtml;
   bindMsgs();
+  bindTabs();
   // Concept per gesprek (24 nov 2026): wie halverwege een antwoord naar een ander gesprek
   // of terug naar de lijst ging, was zijn tekst kwijt. Nu staat hij er weer als je terugkomt.
   { const tv = $('#cpText'); const cid = _chatActive; if (tv) { if (_chatConcept[cid] && !tv.value) tv.value = _chatConcept[cid]; tv.addEventListener('input', () => { if (tv.value.trim()) _chatConcept[cid] = tv.value; else delete _chatConcept[cid]; bewaarChatConcept(); }); } }
@@ -7078,7 +7127,7 @@ async function loadSettingsHtml(s) {
       <div class="form-sec">Ook via WhatsApp</div>
       <label style="display:flex;align-items:center;gap:8px;flex-direction:row"><input type="checkbox" id="ar-wa-enabled" style="width:auto" ${s.autoReply?.whatsappEnabled ? 'checked' : ''}> Ontvangstbevestiging ook via WhatsApp sturen</label>
       <label>WhatsApp-bericht <textarea id="ar-wa-body" rows="3" maxlength="600">${esc(s.autoReply?.whatsappBody || '')}</textarea></label>
-      <div class="muted small" style="margin-top:-6px;margin-bottom:8px">Gaat naar een nieuwe klant die ons zelf een appje stuurt, en naar wie via het websiteformulier een aanvraag doet en een 06-nummer invult. Een losse e-mail krijgt alleen de mail. Nooit bij een bericht uit een WhatsApp-groep, nooit als de klant al een lopende opdracht heeft, hooguit één keer per uur per nummer. Het bericht loopt via de gewone wachtrij.</div>
+      <div class="muted small" style="margin-top:-6px;margin-bottom:8px">Gaat via de officiële WhatsApp naar elke nieuwe aanvraag met een 06-nummer: meteen bij een eigen appje en bij het websiteformulier, en bij een losse e-mail zodra jullie de aanvraag goedkeuren (dan is het nummer gecontroleerd). Nooit bij DRS (groep of DRS-mail) of een tussenpersoon, nooit als de klant al een lopende opdracht heeft, hooguit één keer per uur per nummer. Het bericht loopt via de gewone wachtrij.</div>
       <div style="margin-top:12px"><button class="btn btn-primary" id="saveAutoReply">Opslaan</button></div>
     </div>
     <div data-sg="bericht" class="info-card" style="margin-bottom:18px"> <h3>Automatische follow-up op offertes</h3>

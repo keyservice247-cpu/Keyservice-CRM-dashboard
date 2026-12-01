@@ -680,7 +680,42 @@ console.log('\n== Ontvangstbevestiging ook via WhatsApp (eigen schakelaar, stand
   const form = await api('POST', '/api/ingest/form?token=' + TOKEN, { name: 'Wab Formulier', phone: '06 111 000 04', email: 'wab-formulier@example.nl', city: 'Tiel', message: 'Schuifpui loopt zwaar, graag een afspraak', formType: 'offerte', site: 'schuifpuiservice.com' });
   ok('aanvraag via het eigen websiteformulier met een 06 → ook een appje', form.json?.status === 'pending' && (await bevestigingen()).some((x) => /611100004/.test(x.phone || '')), JSON.stringify(form.json));
   const mail = await api('POST', '/api/ingest/email', { from: 'Beheer Proef <beheer-wab@example.nl>', subject: 'Slot kapot bij huurder', text: 'Goedemiddag, bij onze huurder is het slot kapot. U kunt hem bellen op 0611100005. Adres: Dorpsstraat 1, 4001 AA Tiel.', externalId: 'wab-mail' }, true);
-  ok('een LOSSE e-mail krijgt geen appje (het nummer in de tekst kan van iemand anders zijn)', mail.status === 200 && !(await bevestigingen()).some((x) => /611100005/.test(x.phone || '')));
+  ok('een LOSSE e-mail krijgt bij BINNENKOMST nog geen appje (het nummer in de tekst is nog door niemand gezien)', mail.status === 200 && !(await bevestigingen()).some((x) => /611100005/.test(x.phone || '')));
+  // 1 DEC 2026 (wens eigenaar "iedereen die een aanvraag doet ook via WhatsApp"): bij GOEDKEUREN
+  // krijgt een e-mail-aanvraag het appje alsnog, naar het nummer op de opdracht.
+  {
+    const rvMail = ((await api('GET', '/api/reviews?status=pending&limit=500')).json.items || []).find((r) => /bij onze huurder is het slot kapot/.test(JSON.stringify(r)));
+    const goedMail = rvMail ? await api('POST', `/api/reviews/${rvMail.id}/approve`, {}) : null;
+    const itemMail = (await bevestigingen()).find((x) => /611100005/.test(x.phone || ''));
+    const ordMail = goedMail && (await orders()).find((o) => o.id === goedMail.json?.order?.id);
+    ok('e-mail-aanvraag GOEDGEKEURD → nu wél één appje via de gewone wachtrij naar het nummer op de opdracht, en het staat in het gesprek', !!itemMail && itemMail.kind === 'whatsapp_customer' && itemMail.group === '__klant_dm__' && itemMail.status === 'queued' && !!ordMail && (ordMail.thread || []).some((t) => t.channel === 'whatsapp' && t.outgoing && t.outboxId === itemMail.id), JSON.stringify({ item: itemMail, goed: goedMail && goedMail.status }).slice(0, 300));
+    const lijst = (await api('GET', '/api/chats')).json || [];
+    const gesprek = ordMail && lijst.find((c) => c.id === ordMail.customerId);
+    ok('Berichten: dat gesprek staat in de lijst met BEIDE kanalen (e-mail én WhatsApp)', !!gesprek && (gesprek.kanalen || []).includes('email') && (gesprek.kanalen || []).includes('whatsapp'), JSON.stringify(gesprek || {}).slice(0, 200));
+    // tweede keer goedkeuren kan niet, en nogmaals de bevestiging bij goedkeuren aanroepen geeft niets dubbel
+    ok('nooit twee keer: er staat precies één bevestiging voor dat nummer', (await bevestigingen()).filter((x) => /611100005/.test(x.phone || '')).length === 1);
+    // e-mail met alleen een vast nummer → bij goedkeuren geen appje
+    await api('POST', '/api/ingest/email', { from: 'Vaste Lijn <vast-wab@example.nl>', subject: 'Slot vervangen', text: 'Goedemiddag, kunt u mijn voordeurslot vervangen? Telefoon 0317 123 999. Adres: Molenweg 2, 3911 AA Rhenen.', externalId: 'wab-mail-vast' }, true);
+    const rvVast = ((await api('GET', '/api/reviews?status=pending&limit=500')).json.items || []).find((r) => /voordeurslot vervangen/.test(JSON.stringify(r)));
+    if (rvVast) await api('POST', `/api/reviews/${rvVast.id}/approve`, {});
+    ok('e-mail-aanvraag met alleen een vast nummer → ook na goedkeuren geen appje', !!rvVast && !(await bevestigingen()).some((x) => /317123999/.test(x.phone || '')));
+    // tussenpersoon (op de lijst) → geen appje bij goedkeuren
+    const inst0 = (await api('GET', '/api/settings')).json;
+    await api('PATCH', '/api/settings', { tussenpersonen: [...(inst0.tussenpersonen || []), 'vve-wab.test'] });
+    await api('POST', '/api/ingest/email', { from: 'VvE Beheer <planning@vve-wab.test>', subject: 'Reparatie portiekdeur', text: 'Graag een monteur voor de portiekdeur bij bewoner Jansen, 06 1110 0007. Adres: Lindelaan 4, 6711 AA Ede.', externalId: 'wab-mail-tp' }, true);
+    const rvTp = ((await api('GET', '/api/reviews?status=pending&limit=500')).json.items || []).find((r) => /portiekdeur/.test(JSON.stringify(r)));
+    if (rvTp) await api('POST', `/api/reviews/${rvTp.id}/approve`, {});
+    ok('aanvraag van een TUSSENPERSOON (beheerder/VvE op de lijst) → ook na goedkeuren geen appje aan de bewoner', !!rvTp && !(await bevestigingen()).some((x) => /611100007/.test(x.phone || '')));
+    // websiteformulier dat alleen via de FormSubmit-MAIL binnenkwam (directe route gemist) → meteen een appje
+    await api('POST', '/api/ingest/email', { from: 'FormSubmit <noreply@formsubmit.co>', subject: 'Offerte-aanvraag schuifpui (schuifpuiservice.com)', body: 'Nieuwe aanvraag via de website schuifpuiservice.com (FormSubmit-mail).\nNaam: Wab Formmail\nTelefoon: 0611100008\nE-mail: wab-formmail@example.nl\nAdres: Wijk bij Duurstede\n\nSchuifpui sluit niet meer goed af, graag een afspraak', externalId: 'wab-formmail' }, true);
+    ok('websiteformulier via de FormSubmit-mail (de klant vulde zijn nummer zelf in) → meteen een appje', (await bevestigingen()).some((x) => /611100008/.test(x.phone || '')));
+    // DRS per e-mail → nooit een appje (dat is de klant van DRS)
+    await api('POST', '/api/drs-rapport/instellingen', { emailAfzenders: ['drs-wab.test'] });
+    await api('POST', '/api/ingest/email', { from: 'DRS Planning <planning@drs-wab.test>', subject: 'Nieuwe opdracht', text: 'Naam: Wab Drsklant\nAdres: Stationsweg 9\nWoonplaats: 3901 AA Veenendaal\nTelefoon: 0611100009\nOpmerkingen: slot klemt', externalId: 'wab-mail-drs' }, true);
+    const rvDrs = ((await api('GET', '/api/reviews?status=pending&limit=500')).json.items || []).find((r) => /Wab Drsklant/.test(JSON.stringify(r)));
+    if (rvDrs) await api('POST', `/api/reviews/${rvDrs.id}/approve`, {});
+    ok('opdracht van DRS per e-mail → ook na goedkeuren nooit een appje', !!rvDrs && !(await bevestigingen()).some((x) => /611100009/.test(x.phone || '')), JSON.stringify(rvDrs && rvDrs.drsBron));
+  }
   // klant met een lopende opdracht: geen "bedankt voor uw aanvraag"
   const rv = ((await api('GET', '/api/reviews?status=pending&limit=500')).json.items || []).find((r) => /cilinder van mijn voordeur/.test(JSON.stringify(r)));
   if (rv) {

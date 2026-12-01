@@ -988,6 +988,9 @@ async function ingestMessageKern({ channel, sender, subject, body, group, groupI
   // opdracht'), niet door het marketing- of rapportfilter. Eerder belandden
   // ads-leads daardoor stil in Overige en kreeg de klant geen ontvangstbevestiging.
   const isFormLead = forceRelevant || (isWebsiteForm && !isFormActivation);
+  // Onthouden op het bericht: bij een websiteformulier (ook via de FormSubmit-mail) vulde de
+  // klant zijn telefoonnummer zelf in — daar mag de ontvangstbevestiging via WhatsApp heen.
+  if (isFormLead) message.formLead = true;
   if (isFormLead) {
     suggestion.relevant = true;
     suggestion.aiNotOrder = false;
