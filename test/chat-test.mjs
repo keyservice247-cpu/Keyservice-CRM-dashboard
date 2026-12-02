@@ -386,6 +386,229 @@ console.log('\n== Gesprekkenlijst in WhatsApp-stijl (20 okt 2026) ==');
   ok('"Afgehandeld" haalt hem uit wacht op antwoord', afg.status === 200 && rij?.wacht === false);
 }
 
+// ---------------------------------------------------------------------------------------
+// 2 dec 2026 — klacht eigenaar: "de badge toont een getal dat nooit weggaat".
+// De teller op het menu (pulse.chatsOngelezen) hoort per definitie het aantal regels met een
+// groene teller in de gesprekkenlijst te zijn. Hij telde e-mails van bekende klanten mee waar
+// in de lijst geen regel bij stond: niets om te openen, dus de teller bleef staan.
+console.log('\n== Teller op het menu = de lijst (2 dec 2026) ==');
+const metTeller = async () => ((await api('GET', '/api/chats')).json || []).filter((c) => c.unread > 0);
+const badge = async () => (await api('GET', '/api/pulse')).json?.chatsOngelezen;
+const leesAlles = async () => { for (const c of await metTeller()) await api('POST', '/api/chats/' + encodeURIComponent(c.id) + '/read', {}); };
+cookie = ''; await api('POST', '/api/login', { email: 'admin@keyservice.nl', password: 'admin123' });
+const ik = (await api('GET', '/api/me')).json;
+const mijnNaam = ik?.user?.name || ik?.name || '';
+{
+  await leesAlles();
+  ok('uitgangspunt: alles gelezen → teller 0 en geen enkele regel met een teller', (await badge()) === 0 && (await metTeller()).length === 0, JSON.stringify([await badge(), (await metTeller()).map((c) => c.id)]));
+
+  // 1. Klant met ALLEEN een e-mailadres stuurt een e-mail (staat nog in de inbox).
+  const piet = (await api('POST', '/api/customers', { name: 'Piet Mail', email: 'pietmail@example.nl' })).json;
+  await api('POST', '/api/ingest/email', { from: 'Piet Mail <pietmail@example.nl>', subject: 'Slot kapot', text: 'Mijn voordeurslot is kapot. Kunt u deze week langskomen?', externalId: '<teller-m1@example.nl>' }, true);
+  let rijen = await metTeller();
+  ok('e-mail van een bekende klant: er staat een REGEL met een teller in de lijst', rijen.length === 1 && rijen[0].id === piet.id && rijen[0].unread === 1, JSON.stringify(rijen.map((c) => [c.id, c.unread])));
+  ok('teller op het menu = aantal regels met een teller = 1', (await badge()) === 1, String(await badge()));
+  ok('de regel zegt dat het gesprek via e-mail loopt', rijen[0]?.lastKanaal === 'email' && (rijen[0]?.kanalen || []).includes('email') && /voordeurslot/.test(rijen[0]?.lastBody || ''), JSON.stringify(rijen[0]));
+  const pietHist = (await api('GET', '/api/customers/' + piet.id + '/history')).json;
+  ok('het gesprek is te openen en toont de e-mail', (pietHist.items || []).some((t) => t.channel === 'email' && /voordeurslot/.test(t.body || '')));
+  await api('POST', '/api/chats/' + piet.id + '/read', {});
+  ok('na openen: teller op het menu 0 en geen regel meer met een teller', (await badge()) === 0 && (await metTeller()).length === 0, JSON.stringify([await badge(), (await metTeller()).map((c) => c.id)]));
+
+  // 2. Twee klantrecords met HETZELFDE e-mailadres: de e-mail hoort bij het eerste record. Dat
+  //    had geen regel; de zichtbare regel (van het tweede) stond op 0 en openen hielp niet.
+  const jan1 = (await api('POST', '/api/customers', { name: 'Jan Oud', email: 'jandubbel@example.nl' })).json;
+  const jan2 = (await api('POST', '/api/customers', { name: 'Jan Nieuw', email: 'jandubbel@example.nl', phone: '0612345611' })).json;
+  await api('POST', '/api/chats/' + jan2.id + '/send', { text: 'Goedemiddag, wij bellen u morgen terug.' });
+  await api('POST', '/api/ingest/email', { from: 'Jan <jandubbel@example.nl>', subject: 'Vraag over de afspraak', text: 'Hoe laat komen jullie morgen precies langs?', externalId: '<teller-m2@example.nl>' }, true);
+  rijen = await metTeller();
+  ok('dubbele klant met hetzelfde adres: precies één regel met een teller, en die is te openen', rijen.length === 1 && rijen[0].id === jan1.id, JSON.stringify(rijen.map((c) => [c.id, c.name, c.unread])));
+  ok('teller op het menu telt dezelfde regel', (await badge()) === 1, String(await badge()));
+  await api('POST', '/api/chats/' + jan2.id + '/read', {});
+  ok('het ANDERE record openen haalt de teller niet weg (het bericht hoort bij het eerste)', (await badge()) === 1 && (await metTeller()).length === 1);
+  await api('POST', '/api/chats/' + jan1.id + '/read', {});
+  ok('de regel met de teller openen: teller 0', (await badge()) === 0 && (await metTeller()).length === 0, JSON.stringify([await badge(), (await metTeller()).map((c) => c.id)]));
+
+  // 3. WhatsApp blijft kloppen: bekende klant en onbekend nummer.
+  const wa = (await api('POST', '/api/customers', { name: 'Teller WhatsApp', phone: '0612345622' })).json;
+  await api('POST', '/api/ingest/whatsapp', { name: 'Teller WhatsApp', body: 'Kunt u mij even terugbellen?', fromPhone: '0612345622', externalId: 'teller-wa-1' }, true);
+  await api('POST', '/api/ingest/whatsapp', { name: 'Vreemd Nummer', body: 'Wat kost een nieuw slot?', fromPhone: '0612345633', externalId: 'teller-wa-2' }, true);
+  rijen = await metTeller();
+  ok('WhatsApp van een bekende klant en van een onbekend nummer: twee regels met een teller', rijen.length === 2 && rijen.some((c) => c.id === wa.id) && rijen.some((c) => String(c.id).startsWith('tel:') && /612345633/.test(c.phone)), JSON.stringify(rijen.map((c) => c.id)));
+  ok('teller op het menu = 2', (await badge()) === 2, String(await badge()));
+  await leesAlles();
+  ok('alles geopend: teller 0', (await badge()) === 0 && (await metTeller()).length === 0);
+
+  console.log('\n== Met de hand op ongelezen zetten (2 dec 2026) ==');
+  const o1 = await api('POST', '/api/chats/' + piet.id + '/ongelezen', {});
+  let rij = ((await api('GET', '/api/chats')).json || []).find((c) => c.id === piet.id);
+  ok('gesprek op ongelezen gezet: teller minstens 1 en het veld handOngelezen', o1.status === 200 && o1.json?.ok === true && rij?.unread >= 1 && rij?.handOngelezen === true, JSON.stringify([o1.json, rij?.unread, rij?.handOngelezen]));
+  ok('en het telt mee op het menu', (await badge()) === 1, String(await badge()));
+  await api('POST', '/api/chats/' + piet.id + '/ongelezen', { terug: true });
+  rij = ((await api('GET', '/api/chats')).json || []).find((c) => c.id === piet.id);
+  ok('"terug" haalt de markering weg', rij?.unread === 0 && rij?.handOngelezen === false && (await badge()) === 0);
+  await api('POST', '/api/chats/' + piet.id + '/ongelezen', {});
+  await api('POST', '/api/chats/' + piet.id + '/read', {});
+  rij = ((await api('GET', '/api/chats')).json || []).find((c) => c.id === piet.id);
+  ok('het gesprek openen haalt de markering ook weg', rij?.unread === 0 && rij?.handOngelezen === false && (await badge()) === 0, JSON.stringify(rij));
+  const telId = encodeURIComponent('tel:0612345633');
+  const o2 = await api('POST', '/api/chats/' + telId + '/ongelezen', {});
+  rij = ((await api('GET', '/api/chats')).json || []).find((c) => String(c.id).startsWith('tel:') && /612345633/.test(c.phone));
+  ok('werkt ook voor een onbekend nummer (tel:)', o2.status === 200 && rij?.handOngelezen === true && rij?.unread >= 1, JSON.stringify([o2.json, rij]));
+  await api('POST', '/api/chats/' + encodeURIComponent(rij.id) + '/read', {});
+  ok('onbekend gesprek → 404, ongeldig nummer → 400', (await api('POST', '/api/chats/bestaat-niet/ongelezen', {})).status === 404 && (await api('POST', '/api/chats/' + encodeURIComponent('tel:12') + '/ongelezen', {})).status === 400);
+
+  console.log('\n== Vastpinnen (2 dec 2026) ==');
+  const lijstVoor = (await api('GET', '/api/chats')).json || [];
+  ok('uitgangspunt: Piet staat NIET bovenaan en is niet vastgepind', lijstVoor[0]?.id !== piet.id && lijstVoor.find((c) => c.id === piet.id)?.vast === false && lijstVoor.find((c) => c.id === piet.id)?.vastAt === null);
+  const v1 = await api('POST', '/api/chats/' + piet.id + '/vastpinnen', { vast: true });
+  let lijst = (await api('GET', '/api/chats')).json || [];
+  ok('vastgepind: antwoord { ok, vast } en het gesprek staat bovenaan', v1.status === 200 && v1.json?.ok === true && v1.json?.vast === true && lijst[0]?.id === piet.id && lijst[0]?.vast === true && !Number.isNaN(new Date(lijst[0]?.vastAt).getTime()), JSON.stringify([v1.json, lijst[0]?.id, lijst[0]?.vastAt]));
+  await api('POST', '/api/chats/' + wa.id + '/vastpinnen', { vast: true });
+  lijst = (await api('GET', '/api/chats')).json || [];
+  ok('twee vastgepind: de laatst vastgepinde eerst, daarna de rest op nieuwste', lijst[0]?.id === wa.id && lijst[1]?.id === piet.id && lijst.slice(2).every((c, i, a) => !c.vast && (!i || String(a[i - 1].lastAt) >= String(c.lastAt))), JSON.stringify(lijst.slice(0, 4).map((c) => [c.name, c.vast])));
+  ok('zonder "vast" → 400 met uitleg', (await api('POST', '/api/chats/' + piet.id + '/vastpinnen', {})).status === 400);
+  const los = await api('POST', '/api/chats/' + wa.id + '/vastpinnen', { vast: false });
+  lijst = (await api('GET', '/api/chats')).json || [];
+  ok('losmaken: weer op zijn gewone plek', los.json?.vast === false && lijst.find((c) => c.id === wa.id)?.vast === false && lijst[0]?.id === piet.id);
+  const vTel = await api('POST', '/api/chats/' + telId + '/vastpinnen', { vast: true });
+  ok('een onbekend nummer (tel:) is ook vast te pinnen', vTel.status === 200 && ((await api('GET', '/api/chats')).json || []).find((c) => String(c.id).startsWith('tel:') && /612345633/.test(c.phone))?.vast === true);
+  // Hooguit 10: er staan er nu 2 (Piet + tel:); nog 8 erbij lukt, de elfde niet.
+  const extra = [];
+  for (let i = 0; i < 9; i++) extra.push((await api('POST', '/api/customers', { name: 'Pin Klant ' + i, phone: '06123470' + String(10 + i) })).json.id);
+  const uitslagen = [];
+  for (const cid of extra) uitslagen.push(await api('POST', '/api/chats/' + cid + '/vastpinnen', { vast: true }));
+  ok('tien vastgepind lukt', uitslagen.slice(0, 8).every((r) => r.status === 200));
+  ok('de elfde wordt geweigerd met uitleg in gewone taal', uitslagen[8].status === 400 && /hooguit 10/.test(uitslagen[8].json?.error || '') && /los/.test(uitslagen[8].json?.error || ''), JSON.stringify(uitslagen[8].json));
+  ok('een al vastgepind gesprek nog eens vastpinnen mag gewoon (telt niet dubbel)', (await api('POST', '/api/chats/' + piet.id + '/vastpinnen', { vast: true })).status === 200);
+  for (const cid of extra.slice(0, 8)) await api('POST', '/api/chats/' + cid + '/vastpinnen', { vast: false });
+  await api('POST', '/api/chats/' + telId + '/vastpinnen', { vast: false });
+
+  // Review 2 dec 2026: een vastgepind gesprek met een ONBEKEND nummer (een nieuwe aanvraag)
+  // raakte zijn speld kwijt zodra het nummer een klant werd — de regel "tel:" verdwijnt dan uit
+  // de lijst, maar de speld bleef onzichtbaar een van de 10 plekken bezet houden. Na tien van
+  // zulke aanvragen kon niemand meer iets vastpinnen en was er geen regel om los te maken.
+  console.log('\n== Onbekend nummer wordt klant: de markeringen verhuizen mee ==');
+  {
+    const lijstNu = async () => (await api('GET', '/api/chats')).json || [];
+    const appje = (nr, i) => api('POST', '/api/ingest/whatsapp', { name: 'Nieuwe Aanvrager ' + i, body: 'Hallo, kunt u langskomen? (' + i + ')\nTelefoon: +31' + nr.slice(1), fromPhone: nr, externalId: 'tel-wordt-klant-' + i }, true);
+    const nrs = Array.from({ length: 9 }, (_, i) => '06555010' + String(10 + i));
+    for (let i = 0; i < nrs.length; i++) await appje(nrs[i], i);
+    const telVan = (nr) => encodeURIComponent('tel:' + nr);
+    const regelTel = async (nr) => (await lijstNu()).find((c) => String(c.id).startsWith('tel:') && c.phone === nr);
+    ok('uitgangspunt: negen gesprekken met een onbekend nummer', (await lijstNu()).filter((c) => String(c.id).startsWith('tel:') && nrs.includes(c.phone)).length === 9);
+    // 1. Speld + "ongelezen" op een onbekend nummer, daarna wordt het nummer een klant.
+    await api('POST', '/api/chats/' + telVan(nrs[0]) + '/read', {});
+    const pin0 = await api('POST', '/api/chats/' + telVan(nrs[0]) + '/vastpinnen', { vast: true });
+    await api('POST', '/api/chats/' + telVan(nrs[0]) + '/ongelezen', {});
+    const voorRij = await regelTel(nrs[0]);
+    const k0 = (await api('POST', '/api/customers', { name: 'Aanvrager Nul', phone: nrs[0] })).json;
+    let na = await lijstNu();
+    const naRij = na.find((c) => c.id === k0.id);
+    ok('het gesprek staat nu onder de klant; de regel "tel:" is weg', !!naRij && !na.some((c) => String(c.id).startsWith('tel:') && c.phone === nrs[0]), JSON.stringify(na.filter((c) => c.phone === nrs[0]).map((c) => c.id)));
+    ok('de speld is mee verhuisd (zelfde tijdstip) en staat nog steeds bovenaan', pin0.status === 200 && voorRij?.vast === true && naRij?.vast === true && naRij?.vastAt === voorRij?.vastAt && na[0]?.id === k0.id, JSON.stringify([voorRij?.vastAt, naRij?.vast, naRij?.vastAt, na[0]?.id]));
+    ok('"met de hand op ongelezen" is ook mee verhuisd en telt op het menu', naRij?.handOngelezen === true && naRij?.unread >= 1 && (await badge()) === (await metTeller()).length, JSON.stringify([naRij?.handOngelezen, naRij?.unread]));
+    await api('POST', '/api/chats/' + k0.id + '/read', {});
+    // 2. Al GELEZEN berichten van een onbekend nummer lichten niet opnieuw op als het een klant wordt.
+    await api('POST', '/api/chats/' + telVan(nrs[1]) + '/read', {});
+    const badgeVoor = await badge();
+    const k1 = (await api('POST', '/api/customers', { name: 'Aanvrager Een', phone: nrs[1] })).json;
+    const rij1 = (await lijstNu()).find((c) => c.id === k1.id);
+    ok('gelezen blijft gelezen: de klant-regel heeft geen teller en het menu verandert niet', !!rij1 && rij1.unread === 0 && (await badge()) === badgeVoor, JSON.stringify([rij1?.unread, badgeVoor, await badge()]));
+    // 3. Het gemelde vastlopen: tien spelden, waarvan de meeste op een onbekend nummer; daarna
+    //    worden die nummers klant. Elke speld moet zichtbaar blijven en los te maken zijn.
+    await leesAlles();
+    const rest = nrs.slice(2); // zeven nummers
+    const pins = [];
+    for (const nr of rest) pins.push(await api('POST', '/api/chats/' + telVan(nr) + '/vastpinnen', { vast: true }));
+    const stand = (await lijstNu()).filter((c) => c.vast).length; // Piet + Aanvrager Nul + zeven
+    const klantIds = [];
+    for (let i = 0; i < rest.length; i++) klantIds.push((await api('POST', '/api/customers', { name: 'Aanvrager ' + (i + 2), phone: rest[i] })).json.id);
+    na = await lijstNu();
+    ok('zeven vastgepinde aanvragen worden klant: alle spelden blijven ZICHTBAAR', pins.every((r) => r.status === 200) && stand === 9 && na.filter((c) => c.vast).length === 9 && klantIds.every((cid) => na.find((c) => c.id === cid)?.vast === true) && !na.some((c) => String(c.id).startsWith('tel:') && c.vast), JSON.stringify([stand, na.filter((c) => c.vast).map((c) => c.id)]));
+    const tiende = await api('POST', '/api/chats/' + k1.id + '/vastpinnen', { vast: true });
+    const elfde = await api('POST', '/api/chats/' + wa.id + '/vastpinnen', { vast: true });
+    ok('de tiende lukt, de elfde niet — en er staan er ook echt tien in de lijst', tiende.status === 200 && elfde.status === 400 && (await lijstNu()).filter((c) => c.vast).length === 10, JSON.stringify([tiende.status, elfde.status, (await lijstNu()).filter((c) => c.vast).length]));
+    for (const cid of klantIds) await api('POST', '/api/chats/' + cid + '/vastpinnen', { vast: false });
+    const naLos = await api('POST', '/api/chats/' + wa.id + '/vastpinnen', { vast: true });
+    ok('na het losmaken van de zichtbare spelden is er weer plek (geen onzichtbare spelden)', naLos.status === 200 && (await lijstNu()).filter((c) => c.vast).length === 4, JSON.stringify([naLos.json, (await lijstNu()).filter((c) => c.vast).map((c) => c.name)]));
+    // 4. Een scherm dat nog de oude regel "tel:" toont: de actie komt bij de klant terecht.
+    const oudeRegel = await api('POST', '/api/chats/' + telVan(nrs[0]) + '/vastpinnen', { vast: false });
+    ok('losmaken via de oude regel (tel:) maakt de speld van de klant los', oudeRegel.status === 200 && (await lijstNu()).find((c) => c.id === k0.id)?.vast === false);
+    ok('een onbekend nummer zonder gesprek is niet vast te pinnen (404)', (await api('POST', '/api/chats/' + encodeURIComponent('tel:0655501999') + '/vastpinnen', { vast: true })).status === 404);
+    await api('POST', '/api/chats/' + wa.id + '/vastpinnen', { vast: false });
+    await api('POST', '/api/chats/' + k1.id + '/vastpinnen', { vast: false });
+    await leesAlles();
+    ok('opgeruimd: alleen Piet staat nog vast, teller 0', (await lijstNu()).filter((c) => c.vast).map((c) => c.id).join() === piet.id && (await badge()) === 0, JSON.stringify((await lijstNu()).filter((c) => c.vast).map((c) => c.name)));
+  }
+
+  console.log('\n== Monteur: eigen lijst met markeringen, alleen voor eigen klanten ==');
+  // gesprek.id is de klant van de (pas afgeronde) klus van de gekoppelde monteur.
+  cookie = ''; await api('POST', '/api/login', { email: 'monteur2@keyservice.nl', password: 'monteur123' });
+  const mLijst0 = (await api('GET', '/api/chats')).json || [];
+  ok('monteur ziet zijn gesprek, niet vastgepind (de speld van kantoor is niet de zijne)', mLijst0.some((c) => c.id === gesprek.id) && mLijst0.every((c) => c.vast === false), JSON.stringify(mLijst0.map((c) => [c.id, c.vast])));
+  ok('monteur: teller = zijn eigen lijst', (await badge()) === mLijst0.filter((c) => c.unread > 0).length);
+  await api('POST', '/api/chats/' + gesprek.id + '/read', {});
+  const mPin = await api('POST', '/api/chats/' + gesprek.id + '/vastpinnen', { vast: true });
+  const mOng = await api('POST', '/api/chats/' + gesprek.id + '/ongelezen', {});
+  const mLijst1 = (await api('GET', '/api/chats')).json || [];
+  ok('monteur pint en markeert zijn eigen gesprek', mPin.status === 200 && mOng.status === 200 && mLijst1.find((c) => c.id === gesprek.id)?.vast === true && mLijst1.find((c) => c.id === gesprek.id)?.handOngelezen === true, JSON.stringify(mLijst1.find((c) => c.id === gesprek.id)));
+  ok('en dat telt op ZIJN menu', (await badge()) === 1, String(await badge()));
+  ok('monteur: andermans klant → 403', (await api('POST', '/api/chats/' + piet.id + '/vastpinnen', { vast: true })).status === 403 && (await api('POST', '/api/chats/' + piet.id + '/ongelezen', {})).status === 403);
+  ok('monteur: onbekend nummer (tel:) → 403', (await api('POST', '/api/chats/' + telId + '/vastpinnen', { vast: true })).status === 403 && (await api('POST', '/api/chats/' + telId + '/ongelezen', {})).status === 403);
+  cookie = ''; await api('POST', '/api/login', { email: 'admin@keyservice.nl', password: 'admin123' });
+  const kLijst = (await api('GET', '/api/chats')).json || [];
+  ok('kantoor merkt er niets van: niet vastgepind, niet op ongelezen, teller 0', kLijst.find((c) => c.id === gesprek.id)?.vast === false && kLijst.find((c) => c.id === gesprek.id)?.handOngelezen === false && (await badge()) === 0, JSON.stringify(kLijst.find((c) => c.id === gesprek.id)));
+
+  console.log('\n== Klanten samenvoegen neemt ALLE markeringen mee (ook die van de monteur) ==');
+  await api('POST', '/api/chats/' + gesprek.id + '/vastpinnen', { vast: true });   // kantoor pint ook
+  await api('POST', '/api/chats/' + gesprek.id + '/ongelezen', {});                 // en zet op ongelezen
+  const hoofd = (await api('POST', '/api/customers', { name: 'Hoofd Klant', email: 'hoofdklant@example.nl' })).json;
+  const voeg = await api('POST', '/api/customers/merge', { primaryId: hoofd.id, mergeIds: [gesprek.id] });
+  const kNa = ((await api('GET', '/api/chats')).json || []).find((c) => c.id === hoofd.id);
+  ok('kantoor: speld en "ongelezen" staan nu bij de hoofdklant', voeg.status === 200 && kNa?.vast === true && kNa?.handOngelezen === true && !((await api('GET', '/api/chats')).json || []).some((c) => c.id === gesprek.id), JSON.stringify(kNa));
+  cookie = ''; await api('POST', '/api/login', { email: 'monteur2@keyservice.nl', password: 'monteur123' });
+  const mNa = ((await api('GET', '/api/chats')).json || []).find((c) => c.id === hoofd.id);
+  ok('monteur: zijn EIGEN speld en "ongelezen" zijn mee verhuisd (stonden een niveau dieper)', mNa?.vast === true && mNa?.handOngelezen === true, JSON.stringify(mNa));
+  cookie = ''; await api('POST', '/api/login', { email: 'admin@keyservice.nl', password: 'admin123' });
+  await api('POST', '/api/chats/' + hoofd.id + '/read', {});
+  await api('POST', '/api/chats/' + hoofd.id + '/vastpinnen', { vast: false });
+  await api('POST', '/api/chats/' + piet.id + '/vastpinnen', { vast: false });
+
+  console.log('\n== Gesprek: meer laden, wie verstuurde het, verzendstatus bij automatische berichten ==');
+  const h1 = (await api('GET', '/api/customers/' + hoofd.id + '/history')).json;
+  ok('klant in het antwoord draagt ook telefoon en e-mail', h1.customer?.id === hoofd.id && typeof h1.customer?.phone === 'string' && h1.customer?.email === 'hoofdklant@example.nl', JSON.stringify(h1.customer));
+  ok('alles past: meer = false', h1.meer === false && h1.total === h1.items.length);
+  const vanMij = h1.items.find((t) => t.outgoing && /reservesleutel ligt klaar/.test(t.body || ''));
+  ok('door een collega verstuurd: door = { naam, automatisch: false } (het veld sender blijft zoals het was)', !!mijnNaam && vanMij?.door?.naam === mijnNaam && vanMij?.door?.automatisch === false && [mijnNaam, 'chat (' + mijnNaam + ')'].includes(vanMij?.sender), JSON.stringify([mijnNaam, vanMij?.door, vanMij?.sender]));
+  ok('binnengekomen berichten hebben geen "door"', h1.items.filter((t) => !t.outgoing).every((t) => t.door === undefined));
+  // Automatische afspraakbevestiging (Bevestiging Klant): de regel in de opdracht had geen
+  // koppeling met het wachtrij-item, dus je zag nooit of het appje was aangekomen.
+  const bevId = ((await api('GET', '/api/chats')).json || []).find((c) => (c.phone || '').includes('644332211'))?.id;
+  const h2 = (await api('GET', '/api/customers/' + bevId + '/history')).json;
+  const autoRij = h2.items.filter((t) => t.outgoing && /Bevestiging appje/.test(t.body || ''));
+  ok('automatisch bericht: door = { naam: null, automatisch: true }', autoRij.length >= 1 && autoRij.every((t) => t.door?.automatisch === true && t.door?.naam === null), JSON.stringify(autoRij.map((t) => t.door)));
+  ok('en de verzendstatus van het wachtrij-item staat nu op de zichtbare regel', autoRij.every((t) => !!t.outboxId && ['queued', 'sent', 'failed'].includes(t.waStatus)), JSON.stringify(autoRij.map((t) => [t.outboxId, t.waStatus])));
+  ok('zonder dat het bericht er dubbel staat', new Set(autoRij.map((t) => t.outboxId)).size === autoRij.length && h2.items.filter((t) => t.outgoing && /Bevestiging appje/.test(t.body || '')).length === autoRij.length);
+  // Los wachtrij-bericht (klant zonder open opdracht): outboxId = het id van de regel.
+  const losStuur = await api('POST', '/api/chats/' + wa.id + '/send', { text: 'Wij bellen u vanmiddag terug.' });
+  const h3 = (await api('GET', '/api/customers/' + wa.id + '/history')).json;
+  const losRij = h3.items.find((t) => /vanmiddag terug/.test(t.body || ''));
+  ok('los bericht uit de wachtrij: outboxId erbij, status en afzender', losRij?.outboxId === losStuur.json?.id && losRij?.id === losStuur.json?.id && losRij?.waStatus === 'queued' && losRij?.door?.naam === mijnNaam && losRij?.door?.automatisch === false, JSON.stringify(losRij));
+  // Meer laden: 23 berichten, het scherm vraagt er 20.
+  for (let i = 0; i < 22; i++) await api('POST', '/api/ingest/whatsapp', { name: 'Teller WhatsApp', body: 'Bericht nummer ' + i + ' over de schuifpui', fromPhone: '0612345622', externalId: 'meer-' + i }, true);
+  const h4 = (await api('GET', '/api/customers/' + wa.id + '/history?limit=20')).json;
+  ok('limit=20: de nieuwste 20, total = alles, meer = true', h4.items.length === 20 && h4.total >= 24 && h4.meer === true && /nummer 21/.test(h4.items[h4.items.length - 1].body), JSON.stringify([h4.items.length, h4.total, h4.meer]));
+  ok('limit wordt begrensd: onder de 20 wordt 20, tot 2000 mag', (await api('GET', '/api/customers/' + wa.id + '/history?limit=3')).json.items.length === 20 && (await api('GET', '/api/customers/' + wa.id + '/history?limit=2000')).json.meer === false);
+  for (let i = 0; i < 22; i++) await api('POST', '/api/ingest/whatsapp', { name: 'Vreemd Nummer', body: 'Vraag nummer ' + i + ' over het slot', fromPhone: '0612345633', externalId: 'meer-tel-' + i }, true);
+  await api('POST', '/api/chats/nummer/0612345633/send', { text: 'Wij komen morgen bij u langs.' });
+  const n1 = (await api('GET', '/api/chats/nummer/0612345633?limit=20')).json;
+  ok('onbekend nummer: zelfde limit, total en meer', n1.items.length === 20 && n1.total === 24 && n1.meer === true, JSON.stringify([n1.items.length, n1.total, n1.meer]));
+  const n2 = (await api('GET', '/api/chats/nummer/0612345633')).json;
+  const nUit = n2.items.find((t) => t.outgoing);
+  ok('onbekend nummer: standaard alles, uitgaand met door + outboxId', n2.meer === false && n2.items.length === 24 && nUit?.outboxId === nUit?.id && nUit?.door?.naam === mijnNaam && nUit?.waStatus === 'queued', JSON.stringify([n2.items.length, nUit]));
+  await leesAlles();
+}
+
 console.log(`\n========== RESULTAAT: ${passed} geslaagd, ${failed} gefaald ==========`);
 if (bad.length) { console.log('Gefaald:', bad.join(' | ')); process.exit(1); }
 process.exit(0);

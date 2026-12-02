@@ -698,6 +698,88 @@ eigenaar 23 nov: de roadmap uitvoeren, ALLES EERST OP DE TESTOMGEVING, `main` pa
   een herstart), browser +8.
   Stand 1 dec 2026: 34 serversuites 1.845 + browser 558 + browser-rechten 23 = 2.426, 0 fouten.
 
+- **BERICHTEN ZOALS WHATSAPP (2 dec 2026, voorstellen per punt goedgekeurd door de eigenaar; "moet
+  naadloos werken, ook op de laptop"):** GEBOUWD: 2, 4, 7, 8, 9, 11–19, 22, 23 + de teller + de
+  geheugenmeter. NIET GEBOUWD: 1 (gesprek schermvullend — hij wilde eerst een voorbeeld; staat bij
+  hem ter keuze), 3 en 5 (begreep hij niet; uitleg gegeven), 6 en 10 (nee), 20 (antwoorden op één
+  bericht: nee, voorlopig), 21 (24-uursmelding: uitleg gevraagd).
+  DE TELLER (klacht "klopt voor geen meter"): OORZAAK — het getal op Berichten telde ook e-mails
+  van bekende klanten die GEEN regel in de lijst hadden (alleen WhatsApp maakte een regel), dus er
+  viel niets te openen en het getal bleef tot 30 dagen staan; ook bij twee klantrecords met hetzelfde
+  e-mailadres. FIX: `bouwChatLijst(req, {zonderWacht})` is de ENE bron voor GET /api/chats én voor
+  pulse.chatsOngelezen (= rijen met unread > 0 binnen de eerste 200; per changeVersion onthouden);
+  losse e-mails van bekende klanten krijgen een rij (`chatKlantIndex`); leesmarkeringen worden op
+  LEEFTIJD opgeruimd (30 dagen), niet meer "de oudste boven de 400". REGEL: de teller en de lijst
+  nooit meer apart uitrekenen.
+  SERVER (index.js, bijlagen.js, geheugen.js): rijen dragen `vast`, `vastAt`, `handOngelezen`;
+  vastgepind staat bovenaan (vóór de 200-grens). POST /api/chats/:id/ongelezen {terug?} en
+  /vastpinnen {vast} (max 10; kantoor deelt `_chatOngelezen`/`_chatVast`, monteur eigen kaarten in
+  `_chatOngelezenMonteur`/`_chatVastMonteur`; tel:-gesprekken alleen kantoor; `verhuisTelMerken`
+  zet de merken van een onbekend nummer over zodra het een klant wordt). Geschiedenis: `limit`
+  20..2000 + `meer`; elk uitgaand bericht draagt `door {naam, automatisch}` (`doorVan`), de
+  verzendstatus komt nu ook op automatische berichten (outboxId/waStatus/waResult),
+  bijlagen van de wachtrij zijn zichtbaar, en `opnieuwKan` zegt of opnieuw proberen veilig is.
+  OPNIEUW PROBEREN: POST /api/chats/outbox/:id/opnieuw maakt een NIEUW wachtrij-item (nooit het
+  oude terugzetten), kopieert alleen wat nog niet was afgeleverd, en weigert (`opnieuwWeigering`,
+  ook gebruikt voor `opnieuwKan`): dubbel, ingetrokken, definitieve weigering van Meta, ongeldig
+  nummer, factuur/offerte (opnieuw vanuit de factuur), al opnieuw verstuurd, en een automatisch
+  bericht dat niet meer klopt (`opnieuwAchterhaald`: offerte intussen akkoord, factuur betaald,
+  opdracht dicht, afspraak verzet). De route is bewust zonder await: dubbel klikken = één keer.
+  BIJLAGEN: POST /api/chats/bijlage?filename= (ruwe upload; alleen JPG/PNG ≤ 5 MB of PDF ≤ 25 MB;
+  monteur 403) → daarna `bijlagen:[{file, filename, mime}]` (max 3) in de bestaande verstuur-
+  routes; tekst mag dan leeg zijn. WhatsApp: gewone wachtrij → officiële route (binnen 24 uur de
+  foto zelf; daarbuiten het sjabloon met "Wij sturen u een foto." + ondertekende link —
+  `sjabloonInhoud`, ook bij de late 131047-weigering). E-mail: echte bijlage. Het dubbelfilter telt
+  bij klantberichten de bestanden mee (groepsberichten houden de oude sleutel). Bestanden van zo'n
+  bericht blijven 30 dagen bewaard (`chatBijlage`), daarna geldt het gewone opruimen.
+  SCHERM (app.js; opmaak onderaan styles.css "Berichten zoals WhatsApp"):
+  - LIJST: elke rij is `.chat-rij` om de bestaande `.chat-item` heen; één gedelegeerde luisteraar
+    (`bindChatLijst`). Acties (`chatActie`: gelezen/ongelezen, vast/los, afgehandeld) via het menu
+    `#chatMenu` (`openChatMenu`: knopje `.ci-meer` bij aanwijzen, RECHTS KLIKKEN, of LANG INDRUKKEN
+    op de telefoon) en via VEGEN (`chatVeegActies`: rechts = gelezen/ongelezen, links = afgehandeld
+    als de klant wacht, anders vastpinnen/losmaken; het label onder de rij zegt wat er gebeurt).
+    Filters WhatsApp/E-mail, punaise bij vastgepind, "Concept: …" als er iets getypt maar niet
+    verstuurd is (alleen bij een gesprek dat niet open staat).
+  - GESPREK (`renderChatPane(scrollDown, {uitCache, ankerOnder, naarTreffer})`): datumregel
+    (`.cp-dag`, `chatDagLabel`), GEEN opdrachttitel meer boven elk bericht maar één gekleurde knop
+    `#cpCard` in de kop (lopende opdracht, anders die van het laatste bericht) + een regel
+    `.cp-opdracht-sep` alleen waar het gesprek naar een andere opdracht overgaat; naam `#cpNaam` =
+    klantdossier, nummer `#cpTel` = kopiëren ("Telefoonnummer gekopieerd"); wie het stuurde
+    (`.wa-door`); zoeken in het gesprek (`#cpZoekKnop`/`#cpZoekIn`, `_chatZoekIn`, gele `mark.cz`);
+    "Oudere berichten laden" (`#cpOuder`, ook vanzelf bovenaan; `_chatLimiet` groeit met 200, je
+    blijft staan waar je las); "Opnieuw proberen" (`.wa-opnieuw`); paperclip `#cpClip`/`#cpFile`
+    (`chatKiesBestanden`: foto's worden in de browser JPEG ≤ 5 MB; chips in `#cpBijlagen`);
+    standaardteksten `#cpSjabloon` (`openChatSjablonen`; ook met "/" in een leeg typveld; `{naam}`
+    wordt de klantnaam; beheer blijft Instellingen → Opdrachten & bord → Snelle standaardantwoorden).
+  - TELEFOON (`bindChatVeeg`, ≤ 820 px): vanaf de linkerrand (28 px) naar rechts = terug naar de
+    lijst (het gesprek schuift mee, de lijst ligt eronder); in het midden links/rechts = ander
+    tabblad (`wisselChatTab`, uit de laatst opgehaalde geschiedenis, dus zonder wachten); omhoog/
+    omlaag blijft scrollen. De TERUG-KNOP VAN HET TOESTEL sluit het gesprek: één eigen stap in de
+    browsergeschiedenis (`chatHistoriePush`/`chatHistorieWeg`, `popstate`); staat er een foto, menu
+    of venster boven, dan sluit terug eerst dat. Laptop: geen stap in de geschiedenis.
+  - FOTO'S (`openLightbox`): vegen = vorige/volgende, omlaag vegen = sluiten, twee vingers =
+    inzoomen, dubbel tikken = in/uit; in Berichten vormen alle foto's van het gesprek één reeks.
+  REGELS VOOR NIEUWE CODE HIER: alles wat ín `#cpMsgs` staat wordt bij elke verversing vervangen —
+  toestand (zoekwoord, treffer, aantal geladen berichten) hoort in de variabelen, niet in de DOM;
+  een invoerveld in het gesprek dat de verversing niet mag tegenhouden hoort in
+  `veldInHertekenGebied`; een nieuwe actie op een gesprek loopt via `chatActie` (dan werkt hij
+  vanzelf in menu én veeg); tijdens een veeg staat `window._dragging` aan.
+- **WERKGEHEUGEN IN BEELD (2 dec 2026, vraag eigenaar "houdt Render dit vol? ik kreeg een mail dat
+  het geheugen vol zit"):** gemeten met een nagebootste database van 55 MB: in rust 270–470 MB,
+  pieken tot 500–900 MB bij een back-up of meerdere schermen tegelijk — het Starter-abonnement
+  (512 MB) is dus krap; Render herstart de dienst boven de grens (een minuut, niets kwijt). ADVIES
+  AAN DE EIGENAAR: abonnement met 2 GB (zijn beslissing). GEBOUWD: server/geheugen.js meet elke
+  minuut (alleen in het geheugen, 24-uurs piek); negende regel "Werkgeheugen van de server" in
+  het koppelingen-overzicht (goed < 70 %, let op ≥ 70 %, fout ≥ 85 %); openbare /status krijgt
+  `onderdelen.geheugen` (ja/nee); hooguit één alarm per dag "Werkgeheugen bijna vol". De grens komt
+  uit `GEHEUGEN_LIMIET_MB` (standaard 512) — NA EEN UPGRADE in Render op 2048 zetten. De back-upmail
+  leest het bestand niet meer in één keer in het geheugen. NIET gebouwd (voorstel): het bord haalt
+  bij een periodefilter bij elke verversing ook de ingeklapte weken op (grootste piek).
+  Ook hersteld: een bijlage boven ~1,5 MB bij een TAAK werd geweigerd (verkeerde groottegrens).
+  Tests: chat-test 145 (+60), whatsapp-route-test 130 (+75), koppelingen-test 42 (+19), betaald-keuze 75
+  (+13), taken-test 76 (+3), testomgeving 41 (+6), pakket1 61 (+1), browser 614 (+56: laptop én telefoon
+  met een nagebootste vinger). Stand 2 dec 2026: 34 serversuites 2.022 + browser 614 + rechten 23.
+
 ## AI-IDEEËN DIE DE EIGENAAR AANSPREKEN (24 nov 2026 — bewaren, nog NIET bouwen)
 Eigenaar: "dit zijn veel betere ideeën, onthouden". Eerdere voorstellen over typwerk besparen
 (concept-antwoord in de inbox, factuurregels voorstellen, "vat samen", vragen in gewone taal)

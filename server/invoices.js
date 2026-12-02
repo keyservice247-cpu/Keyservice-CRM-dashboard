@@ -463,15 +463,22 @@ export function offerteOpvolgingBlokkade(inv, { handmatig = false } = {}) {
 export function trekOpvolgingenIn(orderId, reden = 'opdracht gesloten') {
   if (!orderId) return 0;
   let n = 0;
+  let gemerkt = 0;
   for (const it of db().outbox || []) {
-    if (it.orderId !== orderId || it.status !== 'queued') continue;
+    if (it.orderId !== orderId) continue;
     if (!['offerte-opvolging', 'follow-up'].includes(it.by)) continue;
+    // Al MISLUKT (storing): het blijft mislukt met zijn eigen reden, maar is vanaf nu ook
+    // ingetrokken — anders kon het met "Opnieuw proberen" in Berichten alsnog de deur uit
+    // (2 dec 2026). Telt niet mee in het aantal: er stond niets meer klaar.
+    if (it.status === 'failed' && !it.ingetrokken) { it.ingetrokken = true; it.ingetrokkenReden = reden; gemerkt++; continue; }
+    if (it.status !== 'queued') continue;
     it.status = 'failed';
     it.lastResult = `ingetrokken: ${reden}`;
     it.ingetrokken = true;
     n++;
   }
   if (n) { saveSoon(); logActivity('systeem', 'opvolg-bericht ingetrokken', `${n}× — ${reden}`); }
+  else if (gemerkt) saveSoon();
   return n;
 }
 

@@ -27,6 +27,12 @@ node test/whatsapp-cloud-test.mjs
 # offerteherinnering via WhatsApp (start zelf een nep-Meta op 2659 en een server op PORT=3159)
 # + 1 dec: ontvangstbevestiging ook bij een goedgekeurde e-mail-aanvraag (echt via nep-Meta), en een
 #   live-achtige server op 3160 die de bevestiging eenmalig aanzet
+# + 2 dec: "Opnieuw proberen" bij een mislukt klantbericht (precies één keer, dubbele klik = 409,
+#   niet bij dubbel/geweigerd/factuur) en een foto of PDF meesturen vanuit Berichten (binnen 24 uur
+#   als foto/document, daarbuiten als sjabloon met een ondertekende link, ook zonder tekst)
+# + 2 dec (review): een AUTOMATISCH bericht is alleen opnieuw te versturen zolang de aanleiding nog
+#   klopt — geen offerte-herinnering na akkoord, geen betaalherinnering na betaling, niet na het
+#   sluiten van de opdracht, geen bevestiging van een afspraak die is verzet
 node test/whatsapp-route-test.mjs
 # Akkoordknop in offertes (27 nov): link in mail/WhatsApp/herinnering, openen keurt niets goed,
 # de knop wel (factuur-concept, regel in de opdracht, herinnering ingetrokken); start zelf een
@@ -34,6 +40,11 @@ node test/whatsapp-route-test.mjs
 node test/offerte-akkoord-test.mjs
 # Berichten-scherm: gesprekkenlijst, versturen via de wachtrij, kaart-koppeling,
 # gelezen-teller, monteur-weigering (PORT=3127)
+# + 2 dec: teller op het menu = aantal regels met een teller in de lijst (ook e-mail van een bekende
+#   klant en dubbele klantrecords), met de hand op ongelezen, vastpinnen (hooguit 10), markeringen per
+#   monteur en bij klanten samenvoegen, gesprek: meer laden / wie verstuurde het / verzendstatus
+# + 2 dec (review): een onbekend nummer dat klant wordt neemt zijn speld, "ongelezen" en
+#   leesmarkering mee (geen onzichtbare spelden die de 10 plekken bezet houden)
 node test/chat-test.mjs
 # Taken-module: aanmaken, afvinken, filteren, deadline-teller, privé/zakelijk (PORT=3133)
 node test/taken-test.mjs
@@ -41,7 +52,12 @@ node test/taken-test.mjs
 node test/formulieren-test.mjs
 # Betaald-keuze bij versturen: e-mail (nep-SMTP) + WhatsApp, status/paidAt/omzet, terugzetten
 # bij mislukken (start zelf een nep-SMTP + server op PORT=3143)
+# + 2 dec: e-mail vanuit Berichten met een foto/PDF erbij, en de back-up-mail (bijlage vanaf schijf)
 node test/betaald-keuze-test.mjs
+# Koppelingen-overzicht (vaste regels, GEEN server) — sinds 2 dec ook het werkgeheugen van de server
+# (negende regel, grens GEHEUGEN_LIMIET_MB); het openbare /status en de regel in de testomgeving
+# zitten in pakket1-test (PORT=3149) en testomgeving-test (start zelf servers op 3147)
+node test/koppelingen-test.mjs
 # Herstart van het CRM: dubbel wachtrij-item komt NIET terug (start zelf een server op PORT=3135)
 node test/herstart-test.mjs
 # Audit-fixes 16 sep: suggesties, samenvoegen, gedeelde bestanden, rechten, reden-achteraf (PORT=3137)

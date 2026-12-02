@@ -66,6 +66,7 @@ import { onbeantwoordeGesprekken, wachtOpAntwoordDagen, voorbeeldTekst } from '.
 import { eerstDoenLijst, zonderAfgevinkt, afIdVan } from './eerst-doen.js';
 import { afgevinktVoor, infoVoor, vinkAf, zetTerug, magSleutel, wachtId, zonderAfgevinkteWachtenden, DAG as START_DAG } from './start-af.js';
 import { koppelingenOverzicht } from './koppelingen.js';
+import { startGeheugenMeting, geheugenStand, geheugenOordeel } from './geheugen.js';
 import { MERKEN, isMerk, merkVan, merkVanFactuur, merkNaam } from './merk.js';
 import { STANDAARD_REDENEN, isReden } from './annulering.js';
 import { takenLijst, nieuweTaak, werkTaakBij, zetStatus, sorteerTaken, filterTaken, vandaagLijst, zichtbaarVoor, dagenTot, seedTaken, isEigenaar, collegas, kantoor, gedeeldMetNamen, zetVolgorde } from './taken.js';
@@ -81,7 +82,7 @@ import { addEntry, updateEntry, deleteEntry, monthReport, trend, INCOME_CATEGORI
 import { sendMail, smtpConfigured } from './connectors/email-smtp.js';
 import { conversieData, maakConversieBriefing, omzetVan, factuurPerOpdracht, conversieZonderGeld } from './conversie.js';
 import { startWeeklyArchiver, runWeeklyArchive } from './archive.js';
-import { saveBuffer, saveBufferAsync, saveStream, deleteFile, UPLOAD_DIR, dedupeAttachments, dedupeListEntries, registerAttachmentFiles, ontdubbelOpSchijf, weesBestanden, fileExists, mergeAttachments } from './storage.js';
+import { saveBuffer, saveBufferAsync, saveStream, deleteFile, UPLOAD_DIR, dedupeAttachments, dedupeListEntries, registerAttachmentFiles, ontdubbelOpSchijf, weesBestanden, fileExists, fileSize, kindFor, mergeAttachments } from './storage.js';
 import { alleBijlageVerwijzingen, beschermdeBijlageIds, verwijderBestandenAlsOngebruikt } from './bijlagen.js';
 import { cloudConfigured, sendCloudText, sendCloudTemplate, sendCloudMedia, webhookSignatureOk, parseCloudWebhook, parseCloudStatuses, fetchCloudMedia, cloudSelftest } from './connectors/whatsapp-cloud.js';
 import Busboy from 'busboy';
@@ -155,6 +156,10 @@ const ruweBody = (req, res, buf) => { req.rawBody = buf; };
 const jsonKlein = express.json({ limit: '2mb', verify: ruweBody });
 const jsonGroot = express.json({ limit: '40mb', verify: ruweBody });
 const UPLOAD_PADEN = /\/(attachments|werkbon|import-preview|import|foto)$/;
+// Bijlage op een TAAK (2 dec 2026): die route eindigt op /bijlage en viel daardoor onder de
+// krappe grens — elke foto boven ongeveer 1,5 MB gaf "Bestand te groot". Alleen precies dit
+// pad krijgt de ruime grens (de ruwe upload /api/chats/bijlage is geen JSON en heeft hem niet nodig).
+const TAAK_BIJLAGE_PAD = /^\/api\/taken\/[^/]+\/bijlage$/;
 // Kaart-bijlage (foto/video vanaf de telefoon): eigen, snelle lezer die de base64 niet
 // in één ruk op de hoofdthread omzet (28 sep 2026, audit server GEMIST 1; zie
 // server/upload-body.js). Valt bij alles wat afwijkt terug op jsonGroot.
@@ -162,7 +167,7 @@ const KAART_BIJLAGE_PAD = /^\/api\/orders\/[^/]+\/attachments$/;
 const jsonBijlage = snelleUploadJson({ limit: 40 * 1024 * 1024, terugval: jsonGroot });
 app.use((req, res, next) => {
   if (req.method === 'POST' && KAART_BIJLAGE_PAD.test(req.path)) return jsonBijlage(req, res, next);
-  return (UPLOAD_PADEN.test(req.path) ? jsonGroot : jsonKlein)(req, res, next);
+  return (UPLOAD_PADEN.test(req.path) || (req.method === 'POST' && TAAK_BIJLAGE_PAD.test(req.path)) ? jsonGroot : jsonKlein)(req, res, next);
 });
 // Een te grote body geeft standaard een kale 413 waar de gebruiker niets aan heeft.
 // Nu een nette uitleg met de werkelijke grens erin.
@@ -406,18 +411,76 @@ app.get('/api/customers', requireAuth, (req, res) => {
 // Alle communicatie van één klant, chronologisch: kaart-threads (incl. archief en
 // prullenbak) + losse inbox-berichten + uitgaande WhatsApp-wachtrij. Gedeeld door het
 // klant-historiescherm op de kaart én het Berichten-scherm (7 aug 2026).
-function verzamelKlantHistorie(customer) {
+// WIE VERSTUURDE HET (2 dec 2026)? Het scherm hoeft de afzendertekst niet meer te ontleden:
+// elk UITGAAND bericht krijgt `door: { naam, automatisch }`. naam = de collega die het
+// stuurde (of null), automatisch = een bericht dat het CRM zelf stuurde (bevestiging,
+// herinnering, review-verzoek …). Regels: `by` van het wachtrij-item gaat voor (daar staat
+// de naam van wie op de knop drukte, ook bij "onderweg"), daarna de afzender op de regel.
+const DOOR_MENS_BY = /^(chat|snel antwoord|onderweg|testbericht)\s*\((.+)\)\s*$/i;
+const DOOR_MENS_SENDER = /^(.+?)\s*\((Keyservice|factuur|offerte|Trustpilot)\)\s*$/i;
+const DOOR_AUTOMAAT = /^Keyservice\s*\(/i;
+function doorVan(rij, by = '') {
+  const door = String(by || '').trim();
+  const viaBy = DOOR_MENS_BY.exec(door);
+  if (viaBy) return { naam: viaBy[2].trim() || null, automatisch: false };
+  // Elke andere herkomst van een wachtrij-item is een vaste code (afspraakbevestiging,
+  // review-verzoek, betaalherinnering, factuur-whatsapp …): het CRM stuurde het zelf.
+  if (door) return { naam: null, automatisch: true };
+  const sender = String(rij.sender || '').trim();
+  if (rij.channel === 'systeem' || /^Systeem\b/i.test(sender)) return { naam: null, automatisch: true };
+  if (rij.autoReply || DOOR_AUTOMAAT.test(sender)) return { naam: null, automatisch: true };
+  const viaSender = DOOR_MENS_BY.exec(sender);
+  if (viaSender) return { naam: viaSender[2].trim() || null, automatisch: false };
+  const metLabel = DOOR_MENS_SENDER.exec(sender);
+  if (metLabel) return { naam: metLabel[1].trim() || null, automatisch: false };
+  // Kopie uit de map Verzonden: "Naam <adres>" → alleen de naam.
+  const zonderAdres = sender.replace(/<[^>]*>/g, '').replace(/"/g, '').trim();
+  return { naam: zonderAdres || null, automatisch: false };
+}
+// Bijlagen van een wachtrij-item in de vorm die het scherm al kent (foto/PDF via de chat,
+// factuur-PDF). `toonMedia` = alles wat bij het bericht hoort, ook wat al was afgeleverd.
+function mediaAlsBijlagen(ob) {
+  const uit = [];
+  for (const m of (ob && (ob.toonMedia || ob.media)) || []) {
+    const bestand = mediaBestand(m || {});
+    if (!bestand || !/^att_[a-zA-Z0-9_.]+$/.test(bestand)) continue;
+    const mime = String(m.mime || '');
+    uit.push({ url: `/uploads/${bestand}`, mime, filename: m.filename || m.name || bestand, kind: kindFor(mime) });
+  }
+  return uit;
+}
+// Verzendstatus van een wachtrij-item op de zichtbare regel zetten (één plek, zodat de
+// klant-historie en het gesprek met een onbekend nummer nooit uit elkaar lopen).
+function plakWachtrijStatus(rij, ob, magOpnieuw) {
+  rij.outboxId = ob.id;
+  rij.waStatus = ob.status;
+  rij.waResult = ob.lastResult || '';
+  if (!(rij.attachments || []).length) { const b = mediaAlsBijlagen(ob); if (b.length) rij.attachments = b; }
+  if (ob.status === 'failed') rij.opnieuwKan = !!magOpnieuw && !opnieuwWeigering(ob);
+  rij._by = ob.by || '';
+}
+function verzamelKlantHistorie(customer, { magOpnieuw = true } = {}) {
   const items = [];
   const seen = new Set(); // dedup: zelfde bericht op kaart én als los bericht
   // De DAG zit in de sleutel (15 aug): zonder die verdween een nieuw bericht met
   // exact dezelfde tekst als ooit eerder ("Bedankt!") stilletjes uit het gesprek.
   // Dubbel-op-hetzelfde-moment (thread + los record) wordt nog steeds ontdubbeld.
   const key = (channel, body, at) => `${channel}|${String(at || '').slice(0, 10)}|${String(body || '').replace(/\s+/g, ' ').trim().slice(0, 180)}`;
+  // Uitgaande WhatsApp-regels ZONDER wachtrij-koppeling (afspraakbevestiging, herinnering,
+  // review, factuur via WhatsApp …): het wachtrij-item met dezelfde tekst op dezelfde dag
+  // hoort erbij. Voorheen viel dat item weg als "dubbel" en zag je bij zo'n bericht nooit
+  // of het was aangekomen. Per sleutel een rij kandidaten; elk item neemt er één.
+  const kandidaten = new Map();
+  const metKoppeling = new Set(); // wachtrij-id's die al op een regel staan
   for (const o of [...(db().orders || []), ...(db().trash || [])]) {
     if (o.customerId !== customer.id) continue;
     for (const t of o.thread || []) {
-      seen.add(key(t.channel, t.body, t.at));
-      items.push({ ...t, orderId: o.id, orderTitle: o.title || '', orderStatus: o.status || '', standalone: false });
+      const k = key(t.channel, t.body, t.at);
+      seen.add(k);
+      const rij = { ...t, orderId: o.id, orderTitle: o.title || '', orderStatus: o.status || '', standalone: false };
+      items.push(rij);
+      if (t.outboxId) metKoppeling.add(t.outboxId);
+      else if (t.outgoing && t.channel === 'whatsapp') { if (!kandidaten.has(k)) kandidaten.set(k, []); kandidaten.get(k).push(rij); }
     }
   }
   // Losse inbox-berichten (nooit aan een kaart gehangen) op harde identiteit:
@@ -446,34 +509,55 @@ function verzamelKlantHistorie(customer) {
   // verstuurd en al als kaart-notitie in de thread (outboxId op de thread-entry) —
   // dan plakken we alleen de VERZENDSTATUS aan; (b) losse wachtrij-items (testbericht,
   // factuur-PDF, review-verzoek zonder kaart) — die komen er als eigen regel bij.
-  const statusById = new Map();
+  const wachtrij = new Map();
   for (const ob of db().outbox || []) {
     if (ob.group && ob.group !== '__klant_dm__') continue;
-    statusById.set(ob.id, { status: ob.status, lastResult: ob.lastResult || '' });
+    wachtrij.set(ob.id, ob);
+  }
+  const seenMetBestand = new Set();
+  for (const ob of wachtrij.values()) {
     const vanKlant = (ob.customerId && ob.customerId === customer.id)
       || (custPhoneNorm.length >= 6 && matchPhone(ob.phone || '') === custPhoneNorm);
-    if (!vanKlant || ob.threaded) continue;
-    if (seen.has(key('whatsapp', ob.text, ob.createdAt))) continue;
-    seen.add(key('whatsapp', ob.text, ob.createdAt));
-    items.push({ id: ob.id, channel: 'whatsapp', outgoing: true, sender: ob.by || '', body: ob.text || '', at: ob.createdAt, waStatus: ob.status, waResult: ob.lastResult || '', attachments: [], standalone: true });
+    if (!vanKlant || ob.threaded || metKoppeling.has(ob.id)) continue;
+    // Opnieuw verstuurd (knop "Opnieuw proberen"): het nieuwe bericht neemt de plaats in.
+    if (ob.opnieuwAls && wachtrij.has(ob.opnieuwAls)) continue;
+    const tekst = ob.text || ob.toonTekst || '';
+    const k = key('whatsapp', tekst, ob.createdAt);
+    const kand = kandidaten.get(k);
+    if (kand && kand.length) { plakWachtrijStatus(kand.pop(), ob, magOpnieuw); continue; }
+    const bestanden = ((ob.toonMedia || ob.media) || []).map((m) => mediaBestand(m || {})).filter(Boolean);
+    if (bestanden.length) {
+      // Twee verschillende foto's op één dag zijn twee berichten, ook zonder tekst.
+      const k2 = `${k}|${bestanden.join(',')}`;
+      if (seenMetBestand.has(k2)) continue;
+      seenMetBestand.add(k2);
+    } else {
+      if (seen.has(k)) continue;
+      seen.add(k);
+    }
+    const rij = { id: ob.id, channel: 'whatsapp', outgoing: true, sender: ob.by || '', body: tekst, at: ob.createdAt, attachments: [], standalone: true };
+    plakWachtrijStatus(rij, ob, magOpnieuw);
+    items.push(rij);
   }
   for (const it of items) {
-    if (it.outboxId && statusById.has(it.outboxId)) {
-      const st = statusById.get(it.outboxId);
-      it.waStatus = st.status;
-      it.waResult = st.lastResult;
-    }
+    if (it.outboxId && !it._by && wachtrij.has(it.outboxId)) plakWachtrijStatus(it, wachtrij.get(it.outboxId), magOpnieuw);
   }
   // Losse uitgaande e-mails uit Berichten (klant zonder kaart) — anders is ons eigen
   // antwoord onzichtbaar in het gesprek.
   for (const mu of db().mailUit || []) {
     if (mu.customerId !== customer.id) continue;
     if (seen.has(key('email', mu.body, mu.at))) continue;
-    items.push({ id: mu.id, channel: 'email', outgoing: true, sender: mu.by || '', subject: mu.subject || '', body: mu.body || '', at: mu.at, attachments: [], standalone: true });
+    items.push({ id: mu.id, channel: 'email', outgoing: true, sender: mu.by || '', subject: mu.subject || '', body: mu.body || '', at: mu.at, attachments: mu.attachments || [], standalone: true });
+  }
+  for (const it of items) {
+    if (it.outgoing) it.door = doorVan(it, it._by);
+    delete it._by;
   }
   items.sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
   return items;
 }
+// Hoeveel berichten in één keer naar het scherm gaan (nieuwste N; `meer` zegt of er ouder is).
+const historieLimiet = (q) => Math.min(2000, Math.max(20, Number(q) || 300));
 
 app.get('/api/customers/:id/history', requireAuth, (req, res) => {
   const customer = db().customers.find((c) => c.id === req.params.id);
@@ -485,9 +569,10 @@ app.get('/api/customers/:id/history', requireAuth, (req, res) => {
     const mine = db().orders.some((o) => o.customerId === customer.id && o.monteurId && o.monteurId === req.user.monteurId);
     if (!mine) return res.status(403).json({ error: 'Geen toegang tot deze klant' });
   }
-  const items = verzamelKlantHistorie(customer);
-  const limit = Math.min(500, Math.max(20, Number(req.query.limit) || 300));
-  res.json({ customer: { id: customer.id, name: customer.name }, items: items.slice(-limit), total: items.length });
+  const items = verzamelKlantHistorie(customer, { magOpnieuw: req.user.role !== 'monteur' });
+  const limit = historieLimiet(req.query.limit);
+  const deel = items.slice(-limit);
+  res.json({ customer: { id: customer.id, name: customer.name, phone: customer.phone || '', email: customer.email || '' }, items: deel, total: items.length, meer: items.length > deel.length });
 });
 
 // ONGELEZEN PER GESPREK (15 aug 2026). De badge in de gesprekkenlijst leunde op
@@ -495,9 +580,10 @@ app.get('/api/customers/:id/history', requireAuth, (req, res) => {
 // doen: een bestaande klant ZONDER open kaart (appje na een afgeronde klus) en een
 // onbekend nummer (tel:-gesprek stond hard op 0). Elk binnenkomend bericht staat
 // hoe dan ook in db().messages, dus één leesmarkering per gesprek dekt alles:
-// ongelezen = binnengekomen berichten NA de markering (max 7 dagen terug, zodat een
+// ongelezen = binnengekomen berichten NA de markering (max 30 dagen terug, zodat een
 // verse installatie niet de hele historie als "nieuw" toont). Markering staat in
 // settings._chatGelezen (customerId of "tel:<nummer>"), gezet door /read.
+const CHAT_VLOER_DAGEN = 30;
 function telOngelezenChats(extraMarks) {
   // extraMarks (15 aug): eigen leesmarkeringen van een MONTEUR — die tellen alleen
   // mee voor zíjn badge (nieuwste markering wint) en raken de teamweergave nooit.
@@ -510,16 +596,9 @@ function telOngelezenChats(extraMarks) {
   }
   // 30 dagen (was 7): een vraag die een week bleef liggen verdween anders juist uit de
   // teller — precies de vraag die het hardst opvolging nodig heeft (audit 18 aug).
-  const vloer = Date.now() - 30 * 24 * 3600000;
+  const vloer = Date.now() - CHAT_VLOER_DAGEN * 24 * 3600000;
   const echtNummer = (p) => { const d = String(p).replace(/\D/g, ''); return d.length >= 6 && d.length <= 13; };
-  const perNummer = new Map();
-  const perMail = new Map();
-  for (const c of db().customers || []) {
-    const p = matchPhone(c.phone || '');
-    if (p.length >= 6 && !perNummer.has(p)) perNummer.set(p, c.id);
-    const e = String(c.email || '').toLowerCase();
-    if (e && !perMail.has(e)) perMail.set(e, c.id);
-  }
+  const { perNummer, perMail } = chatKlantIndex();
   // ONS EIGEN ANTWOORD TELT ALS GELEZEN (15 aug, melding eigenaar): wie op een kaart
   // via e-mail antwoordde zag daarna tóch een groene badge op datzelfde gesprek —
   // want alleen het openen van het Berichten-scherm zette de leesmarkering. Nu telt
@@ -562,10 +641,10 @@ function telOngelezenChats(extraMarks) {
       if (SYSTEEMRUIS.test(m.body)) continue;
       const p = matchPhone(m.fromPhone || senderPhoneFromText(m.body));
       if (!echtNummer(p)) continue;
-      chatId = perNummer.get(p) || `tel:${p}`;
+      chatId = (perNummer.get(p) || {}).id || `tel:${p}`;
     } else if (m.channel === 'email') {
       const em = ((String(m.sender || '').match(EMAIL_RE) || [''])[0]).toLowerCase();
-      chatId = (em && perMail.get(em)) || '';
+      chatId = (em && (perMail.get(em) || {}).id) || '';
     }
     if (!chatId || t <= vanaf(chatId)) continue;
     teller.set(chatId, (teller.get(chatId) || 0) + 1);
@@ -580,7 +659,166 @@ function telOngelezenChats(extraMarks) {
 // de officiële route bezorgt het bericht zoals altijd. Er bestaat geen apart verzendpad.
 // Alleen admin + assistent (de assistente is de hoofdgebruiker; monteurs hebben hun
 // eigen kaart-weergave en horen niet in álle klantgesprekken te kunnen kijken).
-app.get('/api/chats', requireRole('admin', 'assistent', 'monteur'), (req, res) => {
+// Klanten op hun harde identificatoren (Regel 2): genormaliseerd nummer en exact e-mailadres;
+// bij dubbele klantrecords wint de eerste. EEN index voor de teller én de lijst, zodat ze een
+// bericht nooit aan verschillende klanten toewijzen.
+function chatKlantIndex() {
+  const perNummer = new Map();
+  const perMail = new Map();
+  for (const c of db().customers || []) {
+    const p = matchPhone(c.phone || '');
+    if (p.length >= 6 && !perNummer.has(p)) perNummer.set(p, c);
+    const e = String(c.email || '').toLowerCase();
+    if (e && !perMail.has(e)) perMail.set(e, c);
+  }
+  return { perNummer, perMail };
+}
+
+// MARKERINGEN PER GESPREK (2 dec 2026): gelezen, met de hand op ongelezen gezet, vastgepind.
+// Het KANTOOR (beheerder + assistente) deelt één lijst; een monteur heeft zijn eigen lijst
+// (zijn klik mag het scherm van de assistente niet veranderen). Zelfde opslag als de
+// leesmarkering: settings.<sleutel> voor kantoor, settings.<sleutel>Monteur[monteur] voor hem.
+const CHAT_VAST_MAX = 10;
+const CHAT_LIJST_MAX = 200;
+const monteurSleutel = (req) => req.user.monteurId || req.user.id;
+const merkTijd = (v) => (v && typeof v === 'object' ? v.at : v) || '';
+function chatMerken(req, sleutel) {
+  const st = db().settings;
+  if (req.user.role === 'monteur') return (st[`${sleutel}Monteur`] || {})[monteurSleutel(req)] || {};
+  return st[sleutel] || {};
+}
+function wijzigChatMerken(req, sleutel, wijzig) {
+  const st = db().settings;
+  if (req.user.role === 'monteur') {
+    const alle = { ...(st[`${sleutel}Monteur`] || {}) };
+    const mijn = { ...(alle[monteurSleutel(req)] || {}) };
+    wijzig(mijn);
+    alle[monteurSleutel(req)] = mijn;
+    st[`${sleutel}Monteur`] = alle;
+    return mijn;
+  }
+  const kaart = { ...(st[sleutel] || {}) };
+  wijzig(kaart);
+  st[sleutel] = kaart;
+  return kaart;
+}
+// Gesprek-id uit het adres: een klant-id, of "tel:<nummer>" (genormaliseerd zoals in de lijst).
+// Geeft { id } of { status, error } terug. Een monteur mag alleen zijn eigen klanten; een
+// onbekend nummer is aanvraagverkeer van kantoor.
+function chatIdVanVerzoek(req) {
+  const ruw = String(req.params.id || '').slice(0, 80);
+  const monteur = req.user.role === 'monteur';
+  if (ruw.startsWith('tel:')) {
+    if (monteur) return { status: 403, error: 'Gesprekken met een onbekend nummer zijn alleen voor kantoor.' };
+    const p = matchPhone(ruw.slice(4));
+    const cijfers = p.replace(/\D/g, '');
+    if (cijfers.length < 6 || cijfers.length > 13) return { status: 400, error: 'Ongeldig nummer' };
+    // Het nummer is intussen een klant geworden (scherm stond nog open met de oude regel):
+    // het gesprek staat nu onder die klant, dus daar hoort de markering.
+    const klant = chatKlantIndex().perNummer.get(p);
+    return { id: klant ? klant.id : `tel:${p}` };
+  }
+  if (!db().customers.some((c) => c.id === ruw)) return { status: 404, error: 'Gesprek niet gevonden' };
+  if (monteur && !monteurChatKlanten(req).has(ruw)) return { status: 403, error: 'Geen toegang tot deze klant' };
+  return { id: ruw };
+}
+
+// EEN ONBEKEND NUMMER WORDT EEN KLANT (aanvraag goedgekeurd, klant toegevoegd): het gesprek
+// staat vanaf dat moment onder de klant en de regel "tel:<nummer>" verdwijnt uit de lijst. De
+// markeringen van kantoor (vastgepind, ongelezen, gelezen, afgehandeld) verhuizen dan mee —
+// anders bleef een speld onzichtbaar een van de 10 plekken bezet houden en was er geen regel
+// meer om hem los te maken, en lichtten al gelezen berichten opnieuw op. Monteurs hebben geen
+// tel:-gesprekken. Stil bewaren: dit is opruimwerk, de lijst die erna wordt gebouwd klopt al.
+function verhuisTelMerken() {
+  const st = db().settings;
+  const SLEUTELS = ['_chatVast', '_chatOngelezen', '_chatGelezen', '_wachtAfgehandeld'];
+  if (!SLEUTELS.some((s) => st[s] && Object.keys(st[s]).some((k) => k.startsWith('tel:')))) return false;
+  const { perNummer } = chatKlantIndex();
+  let gewijzigd = false;
+  for (const sleutel of SLEUTELS) {
+    const kaart = st[sleutel];
+    if (!kaart) continue;
+    let nieuw = null;
+    for (const k of Object.keys(kaart)) {
+      if (!k.startsWith('tel:')) continue;
+      const klant = perNummer.get(k.slice(4));
+      if (!klant) continue;
+      nieuw = nieuw || { ...kaart };
+      const waarde = nieuw[k];
+      delete nieuw[k];
+      // Stond de klant zelf al vast, dan houdt die speld zijn plek; anders wint de nieuwste.
+      if (nieuw[klant.id] === undefined || (sleutel !== '_chatVast' && String(merkTijd(waarde)) > String(merkTijd(nieuw[klant.id])))) nieuw[klant.id] = waarde;
+    }
+    if (nieuw) { st[sleutel] = nieuw; gewijzigd = true; }
+  }
+  if (gewijzigd) saveSoonQuiet();
+  return gewijzigd;
+}
+
+// MET DE HAND OP ONGELEZEN (2 dec 2026): "hier moet ik nog iets mee". Het gesprek krijgt weer
+// een teller (minstens 1) tot iemand het opent — POST /read haalt de markering weg.
+// { terug: true } haalt hem weg zonder het gesprek te openen.
+app.post('/api/chats/:id/ongelezen', requireRole('admin', 'assistent', 'monteur'), (req, res) => {
+  const chat = chatIdVanVerzoek(req);
+  if (!chat.id) return res.status(chat.status).json({ error: chat.error });
+  const monteur = req.user.role === 'monteur';
+  wijzigChatMerken(req, '_chatOngelezen', (kaart) => {
+    if (req.body && req.body.terug) { delete kaart[chat.id]; return; }
+    kaart[chat.id] = monteur ? now() : { at: now(), door: req.user.name };
+    // Nooit eindeloos laten groeien: markeringen ouder dan 90 dagen weg.
+    const grens = Date.now() - 90 * 86400000;
+    for (const [k, v] of Object.entries(kaart)) if (new Date(merkTijd(v) || 0).getTime() < grens) delete kaart[k];
+  });
+  saveSoon();
+  res.json({ ok: true });
+});
+
+// VASTPINNEN (2 dec 2026): een vastgepind gesprek staat bovenaan de lijst. Hooguit 10, anders
+// is "bovenaan" niets meer waard.
+app.post('/api/chats/:id/vastpinnen', requireRole('admin', 'assistent', 'monteur'), (req, res) => {
+  const chat = chatIdVanVerzoek(req);
+  if (!chat.id) return res.status(chat.status).json({ error: chat.error });
+  if (typeof req.body?.vast !== 'boolean') return res.status(400).json({ error: 'Geef aan of het gesprek vastgepind of losgemaakt moet worden.' });
+  const monteur = req.user.role === 'monteur';
+  const mijnKlanten = monteurChatKlanten(req);
+  const klanten = new Set((db().customers || []).map((c) => c.id));
+  // Onbekende nummers die NU een regel in de lijst hebben. De bouwer verhuist eerst de spelden
+  // van nummers die intussen een klant zijn geworden (verhuisTelMerken).
+  const telRegels = monteur ? new Set() : new Set(bouwChatLijst(req, { zonderWacht: true }).filter((r) => String(r.id).startsWith('tel:')).map((r) => r.id));
+  if (req.body.vast && chat.id.startsWith('tel:') && !telRegels.has(chat.id)) return res.status(404).json({ error: 'Gesprek niet gevonden' });
+  let vol = false;
+  wijzigChatMerken(req, '_chatVast', (kaart) => {
+    // Opruimen wat niet meer bestaat (klant samengevoegd/verwijderd, klus van de monteur klaar,
+    // onbekend nummer zonder berichten): zo'n speld is onzichtbaar maar zou wel een plek bezet
+    // houden — en er is geen regel meer om hem los te maken.
+    for (const k of Object.keys(kaart)) {
+      if (k.startsWith('tel:') ? !telRegels.has(k) : (!klanten.has(k) || (mijnKlanten && !mijnKlanten.has(k)))) delete kaart[k];
+    }
+    if (!req.body.vast) { delete kaart[chat.id]; return; }
+    if (kaart[chat.id]) return; // stond al vast: tijdstip en plek blijven
+    if (Object.keys(kaart).length >= CHAT_VAST_MAX) { vol = true; return; }
+    kaart[chat.id] = monteur ? now() : { at: now(), door: req.user.name };
+  });
+  if (vol) return res.status(400).json({ error: `Je kunt hooguit ${CHAT_VAST_MAX} gesprekken vastpinnen. Maak eerst een ander gesprek los.` });
+  saveSoon();
+  res.json({ ok: true, vast: req.body.vast });
+});
+
+// DE GESPREKKENLIJST — één bouwer voor het scherm (GET /api/chats) én de teller op het
+// menu (pulse). Klacht eigenaar 2 dec 2026: "de badge toont een getal dat nooit weggaat".
+// De teller telde e-mails van bekende klanten mee waar in de lijst geen regel bij stond
+// (dus niets om te openen), en gesprekken voorbij de eerste 200. Nu is de teller per
+// definitie het aantal regels met een groene teller in deze lijst.
+// zonderWacht: het "wacht op antwoord"-label overslaan (de teller heeft het niet nodig).
+// Voorbeeldregel voor een bericht zonder tekst (alleen een foto of bestand meegestuurd).
+function bijlageVoorbeeld(bijlagen) {
+  const n = (bijlagen || []).length;
+  if (!n) return '';
+  const fotos = bijlagen.every((b) => b && (b.kind === 'image' || /^image\//i.test(String(b.mime || ''))));
+  return fotos ? (n === 1 ? 'Foto' : `${n} foto's`) : (n === 1 ? 'Bestand' : `${n} bestanden`);
+}
+function bouwChatLijst(req, { zonderWacht = false } = {}) {
+  verhuisTelMerken(); // markeringen van een nummer dat intussen een klant is: mee naar die klant
   const mijnKlanten = monteurChatKlanten(req); // null = admin/assistent: alles
   const perKlant = new Map(); // customerId -> samenvatting
   // Via welke kanalen loopt elk gesprek (1 dec 2026): icoontjes WhatsApp/e-mail in de lijst.
@@ -600,15 +838,11 @@ app.get('/api/chats', requireRole('admin', 'assistent', 'monteur'), (req, res) =
     if (!o.customerId) continue;
     for (const t of o.thread || []) {
       if (t.channel === 'systeem') continue; // systeemnotities zijn geen gesprek
-      bump(o.customerId, t.at, t.body, !!t.outgoing, { kanaal: t.channel === 'email' ? 'email' : 'whatsapp', outboxId: t.outboxId || undefined });
+      bump(o.customerId, t.at, t.body || bijlageVoorbeeld(t.attachments), !!t.outgoing, { kanaal: t.channel === 'email' ? 'email' : 'whatsapp', outboxId: t.outboxId || undefined });
     }
   }
-  // Losse WhatsApp-berichten -> klant op het GENORMALISEERDE nummer (Regel 2).
-  const perNummer = new Map();
-  for (const c of db().customers || []) {
-    const p = matchPhone(c.phone || '');
-    if (p.length >= 6 && !perNummer.has(p)) perNummer.set(p, c);
-  }
+  // Losse berichten -> klant op het GENORMALISEERDE nummer of het exacte e-mailadres (Regel 2).
+  const { perNummer, perMail } = chatKlantIndex();
   // ONBEKENDE nummers horen hier óók (7 aug 2026): een klant die het officiële nummer
   // appt heeft nog geen klantrecord (WET regel 5: dat ontstaat pas bij goedkeuren),
   // maar het gesprek moet WEL meteen zichtbaar zijn — anders "verdwijnt" het appje
@@ -629,8 +863,21 @@ app.get('/api/chats', requireRole('admin', 'assistent', 'monteur'), (req, res) =
   // telefoonnummer (6-13 cijfers, zelfde grens als WET regel 2) en echte tekst.
   const SYSTEEMRUIS = /^\s*\[?(e2e_notification|ciphertext|protocol|revoked|gp2|notification_template|call_log)\b/i;
   const echtNummer = (p) => { const d = String(p).replace(/\D/g, ''); return d.length >= 6 && d.length <= 13; };
+  const EMAIL_IN_AFZENDER = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
   for (const m of db().messages || []) {
-    if (m.channel !== 'whatsapp' || m.group || m.skipped || !m.body) continue;
+    if (m.skipped || !m.body) continue;
+    // LOSSE E-MAIL van een bekende klant (2 dec 2026): nog in de inbox, bij "Geen aanvraag",
+    // afgewezen, of een formulier van een terugkerende klant. Die telde wél mee in de teller
+    // maar had hier geen regel — er viel dus niets te openen en de teller bleef staan.
+    // Zelfde toewijzing als de teller (exact adres, eerste klantrecord wint).
+    if (m.channel === 'email') {
+      if (m.bounce) continue;
+      const em = ((String(m.sender || '').match(EMAIL_IN_AFZENDER) || [''])[0]).toLowerCase();
+      const klant = em && perMail.get(em);
+      if (klant) bump(klant.id, m.receivedAt, m.body, false, { kanaal: 'email' });
+      continue;
+    }
+    if (m.channel !== 'whatsapp' || m.group) continue;
     if (SYSTEEMRUIS.test(m.body)) continue;
     const p = matchPhone(m.fromPhone || senderPhoneFromText(m.body));
     if (!echtNummer(p)) continue;
@@ -649,11 +896,12 @@ app.get('/api/chats', requireRole('admin', 'assistent', 'monteur'), (req, res) =
     const obTel = matchPhone(ob.phone || '');
     const c = (ob.customerId && klantIndex.get(ob.customerId)) || perNummer.get(obTel);
     const extra = { kanaal: 'whatsapp', outboxId: ob.id, status: ob.status, result: ob.lastResult || '' };
-    if (c) bump(c.id, ob.createdAt, ob.text, true, extra);
-    else if (echtNummer(obTel)) bumpOnbekend(obTel, '', ob.createdAt, ob.text, true, extra);
+    const obTekst = ob.text || ob.toonTekst || bijlageVoorbeeld(ob.toonMedia || ob.media);
+    if (c) bump(c.id, ob.createdAt, obTekst, true, extra);
+    else if (echtNummer(obTel)) bumpOnbekend(obTel, '', ob.createdAt, obTekst, true, extra);
   }
   // Losse uitgaande e-mails (via Berichten verstuurd aan een klant zonder kaart).
-  for (const mu of db().mailUit || []) bump(mu.customerId, mu.at, mu.body, true, { kanaal: 'email' });
+  for (const mu of db().mailUit || []) bump(mu.customerId, mu.at, mu.body || bijlageVoorbeeld(mu.attachments), true, { kanaal: 'email' });
   // Vinkje van het LAATSTE bericht (alleen als wij het stuurden), zoals in WhatsApp:
   // wachtrij ◷ · verstuurd ✓ · afgeleverd ✓✓ · gelezen ✓✓ (blauw) · mislukt ! · e-mail.
   const vinkjeVan = (v) => {
@@ -670,8 +918,15 @@ app.get('/api/chats', requireRole('admin', 'assistent', 'monteur'), (req, res) =
   // "Wacht op antwoord" (zelfde regels als het blok op Start, zonder de 2-uursgrens):
   // de klant had het laatste woord en er is nog niet menselijk gereageerd.
   const wachtend = new Set();
-  if (!mijnKlanten) { try { for (const w of onbeantwoordeGesprekken(0)) wachtend.add(w.chatId); } catch { /* lijst blijft gewoon werken */ } }
+  if (!mijnKlanten && !zonderWacht) { try { for (const w of onbeantwoordeGesprekken(0)) wachtend.add(w.chatId); } catch { /* lijst blijft gewoon werken */ } }
   const uit = [];
+  const vast = chatMerken(req, '_chatVast');
+  const handOngelezen = chatMerken(req, '_chatOngelezen');
+  // Vastgepind / met de hand op ongelezen: bij elke regel dezelfde drie velden.
+  const merken = (cid, teller) => ({
+    unread: Math.max(teller || 0, handOngelezen[cid] ? 1 : 0), handOngelezen: !!handOngelezen[cid],
+    vast: !!vast[cid], vastAt: vast[cid] ? (merkTijd(vast[cid]) || null) : null,
+  });
   // Ongelezen per gesprek op leesmarkering (15 aug) — dekt óók klanten zonder open
   // kaart en onbekende nummers; order.unreadReplies blijft alleen de bord-badge doen.
   const ongelezen = telOngelezenChats(monteurEigenMarks(req));
@@ -690,7 +945,7 @@ app.get('/api/chats', requireRole('admin', 'assistent', 'monteur'), (req, res) =
       id: cid, name: c.name || 'Onbekende klant', phone: c.phone || '', email: c.email || '',
       lastAt: v.lastAt || '', lastBody: voorbeeldTekst(v.lastBody), lastOut: v.lastOut,
       lastKanaal: v.kanaal || 'whatsapp', kanalen: [...(kanalenPer.get(cid) || [v.kanaal || 'whatsapp'])], lastTick: vinkjeVan(v), wacht: wachtend.has(cid),
-      unread: ongelezen.get(cid) || 0, orderId: open ? open.id : null, orderTitle: open ? (open.title || '') : '',
+      ...merken(cid, ongelezen.get(cid)), orderId: open ? open.id : null, orderTitle: open ? (open.title || '') : '',
     });
   }
   // Onbekende nummers (tel:) niet voor de monteur — dat is lead-verkeer van het team.
@@ -699,11 +954,18 @@ app.get('/api/chats', requireRole('admin', 'assistent', 'monteur'), (req, res) =
       id: `tel:${p}`, name: v.naam || `Onbekend nummer ${p}`, phone: p,
       lastAt: v.lastAt || '', lastBody: voorbeeldTekst(v.lastBody), lastOut: v.lastOut,
       lastKanaal: 'whatsapp', kanalen: ['whatsapp'], lastTick: vinkjeVan(v), wacht: wachtend.has(`tel:${p}`),
-      unread: ongelezen.get(`tel:${p}`) || 0, orderId: null, orderTitle: '', nieuw: true,
+      ...merken(`tel:${p}`, ongelezen.get(`tel:${p}`)), orderId: null, orderTitle: '', nieuw: true,
     });
   }
-  uit.sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
-  res.json(uit.slice(0, 200));
+  // Vastgepind bovenaan (laatst vastgepind eerst), daarna het nieuwste gesprek eerst. De
+  // aanroeper kort pas HIERNA in tot de eerste 200, zodat een vastgepind gesprek nooit wegvalt.
+  uit.sort((a, b) => (Number(b.vast) - Number(a.vast))
+    || (a.vast ? String(b.vastAt || '').localeCompare(String(a.vastAt || '')) : 0)
+    || String(b.lastAt).localeCompare(String(a.lastAt)));
+  return uit;
+}
+app.get('/api/chats', requireRole('admin', 'assistent', 'monteur'), (req, res) => {
+  res.json(bouwChatLijst(req).slice(0, CHAT_LIJST_MAX));
 });
 
 // Gesprek met een ONBEKEND nummer (nog geen klantrecord): de losse berichten van/naar
@@ -718,13 +980,20 @@ app.get('/api/chats/nummer/:phone', requireRole('admin', 'assistent'), (req, res
     if (matchPhone(m.fromPhone || senderPhoneFromText(m.body)) !== p) continue;
     items.push({ id: m.id, channel: 'whatsapp', sender: m.sender, body: m.body, at: m.receivedAt, attachments: m.attachments || [], standalone: true });
   }
-  for (const ob of db().outbox || []) {
-    if (ob.group && ob.group !== '__klant_dm__') continue;
-    if (matchPhone(ob.phone || '') !== p) continue;
-    items.push({ id: ob.id, channel: 'whatsapp', outgoing: true, sender: ob.by || '', body: ob.text || '', at: ob.createdAt, waStatus: ob.status, waResult: ob.lastResult || '', attachments: [], standalone: true });
+  const klantItems = (db().outbox || []).filter((ob) => (!ob.group || ob.group === '__klant_dm__') && matchPhone(ob.phone || '') === p);
+  const ids = new Set(klantItems.map((ob) => ob.id));
+  for (const ob of klantItems) {
+    // Opnieuw verstuurd (knop "Opnieuw proberen"): het nieuwe bericht neemt de plaats in.
+    if (ob.opnieuwAls && ids.has(ob.opnieuwAls)) continue;
+    const rij = { id: ob.id, channel: 'whatsapp', outgoing: true, sender: ob.by || '', body: ob.text || ob.toonTekst || '', at: ob.createdAt, attachments: [], standalone: true };
+    plakWachtrijStatus(rij, ob, true);
+    rij.door = doorVan(rij, rij._by);
+    delete rij._by;
+    items.push(rij);
   }
   items.sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
-  res.json({ customer: { id: `tel:${p}`, name: `Onbekend nummer ${p}` }, items: items.slice(-300), total: items.length });
+  const deel = items.slice(-historieLimiet(req.query.limit));
+  res.json({ customer: { id: `tel:${p}`, name: `Onbekend nummer ${p}`, phone: p, email: '' }, items: deel, total: items.length, meer: items.length > deel.length });
 });
 
 // Versturen naar een onbekend nummer. Er wordt BEWUST geen klantrecord aangemaakt
@@ -735,15 +1004,19 @@ app.post('/api/chats/nummer/:phone/send', requireRole('admin', 'assistent'), (re
   const digits = p.replace(/\D/g, '');
   if (digits.length < 6 || digits.length > 13) return res.status(400).json({ error: 'Ongeldig nummer' });
   const text = String(req.body?.text || '').trim().slice(0, 4000);
-  if (!text) return res.status(400).json({ error: 'Typ eerst een bericht' });
+  const gelezen = leesChatBijlagen(req.body?.bijlagen, 'whatsapp');
+  if (gelezen.error) return res.status(gelezen.status).json({ error: gelezen.error });
+  const bijlagen = gelezen.bijlagen;
+  if (!text && !bijlagen.length) return res.status(400).json({ error: 'Typ eerst een bericht' });
   const item = {
     id: id('out'), kind: 'whatsapp_customer', phone: p, group: '__klant_dm__',
     text, status: 'queued', createdAt: now(), by: `chat (${req.user.name})`,
+    ...(bijlagen.length ? { media: bijlagenAlsMedia(bijlagen), chatBijlage: true } : {}),
   };
   db().outbox = db().outbox || [];
   db().outbox.unshift(item);
   if (db().outbox.length > 1000) db().outbox.length = 1000;
-  logActivity(req.user.name, 'WhatsApp-bericht via Berichten (onbekend nummer)', `${p}: ${text.slice(0, 60)}`);
+  logActivity(req.user.name, 'WhatsApp-bericht via Berichten (onbekend nummer)', `${p}: ${(text || bijlageOmschrijving(bijlagen)).slice(0, 60)}`);
   saveSoon();
   // "paused" alleen melden als dit bericht ook écht blijft liggen: met de officiële
   // route aan gaat een klant-DM gewoon uit, ook al staat de bridge-noodrem aan.
@@ -789,8 +1062,13 @@ app.post('/api/chats/:id/send', requireRole('admin', 'assistent', 'monteur'), as
     return res.status(403).json({ error: 'Meelezen mag; zelf berichten typen loopt via kantoor. Versturen kan met de vaste knoppen op de kaart: Onderweg, Factuur/Offerte of Review.' });
   }
   const text = String(req.body?.text || '').trim().slice(0, 4000);
-  if (!text) return res.status(400).json({ error: 'Typ eerst een bericht' });
   const kanaal = req.body?.kanaal === 'email' ? 'email' : 'whatsapp';
+  // Foto of PDF mee (2 dec 2026): eerst geüpload via POST /api/chats/bijlage, hier alleen de
+  // bestandsnaam. Met een bijlage mag de tekst leeg zijn.
+  const gelezen = leesChatBijlagen(req.body?.bijlagen, kanaal);
+  if (gelezen.error) return res.status(gelezen.status).json({ error: gelezen.error });
+  const bijlagen = gelezen.bijlagen;
+  if (!text && !bijlagen.length) return res.status(400).json({ error: 'Typ eerst een bericht' });
   const nieuwsteKaart = (statusFilter) => (db().orders || [])
     .filter((o) => o.customerId === customer.id && (!statusFilter || (!o.archivedWeek && !['afgerond', 'geannuleerd'].includes(o.status))))
     .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0];
@@ -815,9 +1093,13 @@ app.post('/api/chats/:id/send', requireRole('admin', 'assistent', 'monteur'), as
       ? (/^\s*(re|antw)\s*:/i.test(lastIn.subject) ? lastIn.subject : `Re: ${lastIn.subject}`)
       : 'Bericht van Key service 24/7';
     const sig = getEmailSignature(afzenderVan(req));
-    const mailTekst = sig ? `${text}\n\n${sig}` : text;
+    const mailTekst = sig ? (text ? `${text}\n\n${sig}` : sig) : text;
     try {
-      const sent = await sendMail({ to, subject, text: mailTekst, inReplyTo: lastIn?.externalId || undefined, afzender: afzenderVan(req) });
+      const sent = await sendMail({
+        to, subject, text: mailTekst, inReplyTo: lastIn?.externalId || undefined, afzender: afzenderVan(req),
+        // Vanaf schijf (nodemailer leest het bestand zelf in stukjes): geen kopie in het geheugen.
+        ...(bijlagen.length ? { attachments: bijlagen.map((b) => ({ filename: b.filename, path: path.join(UPLOAD_DIR, b.file), contentType: b.mime })) } : {}),
+      });
       appendSentMail({ from: process.env.SMTP_FROM || process.env.SMTP_USER || '', to, subject, text: mailTekst }).catch(() => {});
       // Eerst de nieuwste OPEN kaart (daar wacht de klant), pas anders een gesloten —
       // anders belandt het antwoord op een afgeronde kaart terwijl de open kaart op
@@ -825,17 +1107,17 @@ app.post('/api/chats/:id/send', requireRole('admin', 'assistent', 'monteur'), as
       const kaart = nieuwsteKaart(true) || nieuwsteKaart(false);
       if (kaart) {
         kaart.thread = kaart.thread || [];
-        kaart.thread.push({ id: id('thr'), channel: 'email', outgoing: true, sender: `${req.user.name} (Keyservice)`, subject, body: text, at: now(), messageId: sent?.messageId || undefined, sentTo: to });
+        kaart.thread.push({ id: id('thr'), channel: 'email', outgoing: true, sender: `${req.user.name} (Keyservice)`, subject, body: text, at: now(), messageId: sent?.messageId || undefined, sentTo: to, ...(bijlagen.length ? { attachments: bijlagenVoorGesprek(bijlagen) } : {}) });
         kaart.lastReplyAt = now();
         kaart.customerReplied = false;
         kaart.unreadReplies = 0;
         kaart.updatedAt = now();
       } else {
         db().mailUit = db().mailUit || [];
-        db().mailUit.push({ id: id('mu'), customerId: customer.id, to, subject, body: text, at: now(), by: req.user.name, messageId: sent?.messageId || undefined });
+        db().mailUit.push({ id: id('mu'), customerId: customer.id, to, subject, body: text, at: now(), by: req.user.name, messageId: sent?.messageId || undefined, ...(bijlagen.length ? { attachments: bijlagenVoorGesprek(bijlagen) } : {}) });
         if (db().mailUit.length > 500) db().mailUit.splice(0, db().mailUit.length - 500);
       }
-      logActivity(req.user.name, 'e-mail via Berichten', `${customer.name || to}: ${text.slice(0, 60)}`);
+      logActivity(req.user.name, 'e-mail via Berichten', `${customer.name || to}: ${(text || bijlageOmschrijving(bijlagen)).slice(0, 60)}`);
       saveSoon();
       return res.json({ ok: true, kanaal: 'email', orderId: kaart ? kaart.id : null });
     } catch (e) {
@@ -855,16 +1137,17 @@ app.post('/api/chats/:id/send', requireRole('admin', 'assistent', 'monteur'), as
     // dan die notitie (met status erbij geplakt) i.p.v. het wachtrij-item dubbel.
     threaded: !!open,
     status: 'queued', createdAt: now(), by: `chat (${req.user.name})`,
+    ...(bijlagen.length ? { media: bijlagenAlsMedia(bijlagen), chatBijlage: true } : {}),
   };
   db().outbox = db().outbox || [];
   db().outbox.unshift(item);
   if (db().outbox.length > 1000) db().outbox.length = 1000;
   if (open) {
     open.thread = open.thread || [];
-    open.thread.push({ id: id('thr'), channel: 'whatsapp', outgoing: true, sender: req.user.name, body: text, at: now(), outboxId: item.id });
+    open.thread.push({ id: id('thr'), channel: 'whatsapp', outgoing: true, sender: req.user.name, body: text, at: now(), outboxId: item.id, ...(bijlagen.length ? { attachments: bijlagenVoorGesprek(bijlagen) } : {}) });
     open.updatedAt = now();
   }
-  logActivity(req.user.name, 'WhatsApp-bericht via Berichten', `${customer.name || phoneRaw}: ${text.slice(0, 60)}`);
+  logActivity(req.user.name, 'WhatsApp-bericht via Berichten', `${customer.name || phoneRaw}: ${(text || bijlageOmschrijving(bijlagen)).slice(0, 60)}`);
   saveSoon();
   res.json({ ok: true, id: item.id, paused: false, nietVerstuurbaar: klantWhatsappBlokkade(), orderId: open ? open.id : null });
 });
@@ -880,21 +1163,19 @@ app.post('/api/chats/:id/read', requireRole('admin', 'assistent', 'monteur'), (r
   // MONTEUR leest voor ZICHZELF (review-audit 15 aug): zijn klik mag de badge van de
   // assistente niet wegvegen. Eigen markering per monteur; team-markering en de
   // bord-tellers (unreadReplies) blijven dan onaangeraakt.
+  // Markeringen ouder dan de vloer van de teller (30 dagen) doen niets meer en gaan weg.
+  // Voorheen: "de oudste boven de 400" — daarmee kon een gesprek dat je vorige week had
+  // gelezen weer als ongelezen oplichten (2 dec 2026).
+  const grens = Date.now() - CHAT_VLOER_DAGEN * 86400000;
+  wijzigChatMerken(req, '_chatGelezen', (kaart) => {
+    kaart[chatId] = now();
+    for (const [k, v] of Object.entries(kaart)) if (k !== chatId && !(new Date(v || 0).getTime() >= grens)) delete kaart[k];
+  });
+  // Geopend = de markering "met de hand op ongelezen" is klaar.
+  if (chatMerken(req, '_chatOngelezen')[chatId]) wijzigChatMerken(req, '_chatOngelezen', (kaart) => { delete kaart[chatId]; });
   if (req.user.role === 'monteur') {
-    db().settings._chatGelezenMonteur = db().settings._chatGelezenMonteur || {};
-    const mijn = db().settings._chatGelezenMonteur[req.user.monteurId || req.user.id] || {};
-    mijn[chatId] = now();
-    db().settings._chatGelezenMonteur[req.user.monteurId || req.user.id] = mijn;
     saveSoon();
     return res.json({ ok: true, cleared: 0 });
-  }
-  db().settings._chatGelezen = db().settings._chatGelezen || {};
-  db().settings._chatGelezen[chatId] = now();
-  // Markeringen van oude gesprekken opruimen zodat het object nooit ongeremd groeit.
-  const marks = db().settings._chatGelezen;
-  const sleutels = Object.keys(marks);
-  if (sleutels.length > 400) {
-    for (const s of sleutels.sort((a, b) => String(marks[a]).localeCompare(String(marks[b]))).slice(0, sleutels.length - 400)) delete marks[s];
   }
   let n = 0;
   for (const o of db().orders || []) {
@@ -908,8 +1189,225 @@ app.post('/api/chats/:id/read', requireRole('admin', 'assistent', 'monteur'), (r
 // Eigen leesmarkeringen van deze monteur (of null voor admin/assistent).
 function monteurEigenMarks(req) {
   if (req.user.role !== 'monteur') return null;
-  return (db().settings._chatGelezenMonteur || {})[req.user.monteurId || req.user.id] || {};
+  return (db().settings._chatGelezenMonteur || {})[monteurSleutel(req)] || {};
 }
+
+// ---------- FOTO OF PDF MEESTUREN VANUIT BERICHTEN (2 dec 2026) ----------
+// Twee stappen: (1) het bestand uploaden (hieronder) en (2) de bestandsnaam meegeven aan de
+// gewone verstuurroute. Versturen loopt dus langs dezelfde wachtrij en hetzelfde officiële
+// nummer als elk ander klantbericht — er bestaat geen tweede verzendpad.
+// Alleen wat WhatsApp als foto of document aanneemt: JPG en PNG (hooguit 5 MB) en PDF.
+const CHAT_BIJLAGE_SOORTEN = { 'image/jpeg': ['jpg', 'jpeg'], 'image/png': ['png'], 'application/pdf': ['pdf'] };
+const CHAT_FOTO_MAX_BYTES = 5 * 1024 * 1024;
+const CHAT_PDF_MAX_BYTES = 25 * 1024 * 1024;
+const CHAT_MAIL_MAX_BYTES = 20 * 1024 * 1024;
+const CHAT_BIJLAGEN_MAX = 3;
+const CHAT_SOORT_TEKST = 'Alleen een foto (JPG of PNG) of een PDF kan worden meegestuurd.';
+const chatBijlageGrens = (mime) => (mime === 'application/pdf' ? CHAT_PDF_MAX_BYTES : CHAT_FOTO_MAX_BYTES);
+const chatTeGrootTekst = (mime) => (mime === 'application/pdf'
+  ? 'Deze PDF is te groot. Een PDF mag hooguit 25 MB zijn.'
+  : 'Deze foto is te groot. Een foto mag hooguit 5 MB zijn — maak hem kleiner en probeer opnieuw.');
+const chatBestandPast = (file, mime) => (CHAT_BIJLAGE_SOORTEN[mime] || []).includes(String(file).split('.').pop().toLowerCase());
+const bijlageOmschrijving = (bijlagen) => (bijlagen.length ? `[${bijlagen.map((b) => b.filename).join(', ')}]` : '');
+/**
+ * De bijlagen uit een verstuurverzoek nalopen. Het scherm geeft alleen { file, filename, mime };
+ * alles wat telt (bestaat het, welk soort, hoe groot) kijkt de server zelf na, en het adres
+ * van het bestand wordt hier opnieuw opgebouwd — nooit overgenomen uit het verzoek.
+ * @returns {{bijlagen: Array}|{status:number, error:string}}
+ */
+function leesChatBijlagen(lijst, kanaal) {
+  if (lijst === undefined || lijst === null) return { bijlagen: [] };
+  if (!Array.isArray(lijst)) return { status: 400, error: 'De bijlagen zijn niet goed meegestuurd. Probeer het opnieuw.' };
+  if (lijst.length > CHAT_BIJLAGEN_MAX) return { status: 400, error: `Er kunnen hooguit ${CHAT_BIJLAGEN_MAX} bestanden tegelijk mee. Stuur de rest in een volgend bericht.` };
+  const uit = [];
+  let totaal = 0;
+  for (const b of lijst) {
+    const file = String((b && b.file) || '');
+    const mime = String((b && b.mime) || '').toLowerCase();
+    if (!/^att_[a-zA-Z0-9_.]+$/.test(file) || !fileExists(file)) return { status: 400, error: 'Een van de bestanden is niet (meer) op de server gevonden. Voeg het opnieuw toe.' };
+    if (!CHAT_BIJLAGE_SOORTEN[mime] || !chatBestandPast(file, mime)) return { status: 400, error: CHAT_SOORT_TEKST };
+    const size = fileSize(file);
+    if (!size) return { status: 400, error: 'Een van de bestanden is leeg. Voeg het opnieuw toe.' };
+    if (size > chatBijlageGrens(mime)) return { status: 413, error: chatTeGrootTekst(mime) };
+    totaal += size;
+    if (uit.some((x) => x.file === file)) continue; // twee keer hetzelfde bestand = één keer
+    const filename = String((b && b.filename) || '').replace(/[\r\n"/\\]/g, '').trim().slice(0, 200) || (mime === 'application/pdf' ? 'document.pdf' : mime === 'image/png' ? 'foto.png' : 'foto.jpg');
+    uit.push({ file, filename, mime, size });
+  }
+  if (kanaal === 'email' && totaal > CHAT_MAIL_MAX_BYTES) return { status: 413, error: 'Samen zijn deze bestanden te groot voor een e-mail (hooguit 20 MB). Stuur ze in losse e-mails.' };
+  return { bijlagen: uit };
+}
+// Vorm op het wachtrij-item (zoals de factuur-PDF) en vorm in het gesprek (zoals elke bijlage).
+const bijlagenAlsMedia = (bijlagen) => bijlagen.map((b) => ({ url: `/uploads/${b.file}`, name: b.filename, filename: b.filename, mime: b.mime, file: b.file }));
+const bijlagenVoorGesprek = (bijlagen) => bijlagen.map((b) => ({ id: id('att'), file: b.file, url: `/uploads/${b.file}`, mime: b.mime, kind: kindFor(b.mime), filename: b.filename, size: b.size, at: now() }));
+
+// Stap 1: het bestand zelf als body (Content-Type = het bestandstype, ?filename=…). In stukjes
+// naar schijf, zoals de ruwe upload bij een opdracht. Er wordt hier nog NIETS verstuurd.
+app.post('/api/chats/bijlage', requireRole('admin', 'assistent'), async (req, res) => {
+  const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (!CHAT_BIJLAGE_SOORTEN[mime]) return res.status(400).json({ error: CHAT_SOORT_TEKST });
+  const grens = chatBijlageGrens(mime);
+  if (Number(req.headers['content-length'] || 0) > grens) return res.status(413).json({ error: chatTeGrootTekst(mime) });
+  const filename = String(req.query.filename || '').replace(/[\r\n"/\\]/g, '').trim().slice(0, 200)
+    || (mime === 'application/pdf' ? 'document.pdf' : mime === 'image/png' ? 'foto.png' : 'foto.jpg');
+  let saved;
+  try { saved = await saveStream(req, { mime, filename }); }
+  catch (e) {
+    if (e.code === 'TE_GROOT') return res.status(413).json({ error: chatTeGrootTekst(mime) });
+    throw e;
+  }
+  if (!saved) return res.status(400).json({ error: 'Geen bestand ontvangen' });
+  const weg = () => { if (!saved.hergebruikt) verwijderBestandenAlsOngebruikt([saved.file]); };
+  // Zonder Content-Length (verzonden in stukjes) blijkt de grootte pas achteraf.
+  if (saved.size > grens) { weg(); return res.status(413).json({ error: chatTeGrootTekst(mime) }); }
+  // Dezelfde inhoud stond er al onder een ander soort bestand: dan kan WhatsApp er niets mee.
+  if (!chatBestandPast(saved.file, mime)) { weg(); return res.status(400).json({ error: 'Dit bestand kan zo niet worden meegestuurd. Sla het opnieuw op als JPG, PNG of PDF en probeer het nog eens.' }); }
+  res.json({ bijlage: { file: saved.file, filename: saved.filename, mime, size: saved.size, url: saved.url, kind: saved.kind } });
+});
+
+// ---------- OPNIEUW PROBEREN (2 dec 2026) ----------
+// Een klantbericht dat mislukte (storing bij Meta, te lang in de wachtrij, het officiële nummer
+// stond even uit) kan met één klik opnieuw. VASTE AFSPRAKEN:
+//  - er komt een NIEUW bericht in de gewone wachtrij (officiële nummer); het oude blijft staan
+//    met een verwijzing. Nooit het oude terugzetten: dat is ouder dan 24 uur en zou meteen
+//    weer vervallen.
+//  - alleen wat nog NIET is afgeleverd gaat mee (tekst al aangekomen = alleen de bijlage).
+//  - niet bij: dubbel, ingetrokken, een definitieve weigering van WhatsApp, een ongeldig
+//    nummer, of een factuur/offerte (die verstuur je opnieuw vanuit de factuur, anders klopt
+//    de status van de factuur niet meer).
+//  - een AUTOMATISCH bericht (herinnering, bevestiging, opvolging) alleen zolang de aanleiding
+//    nog klopt (opnieuwAchterhaald): geen offerte-herinnering na een akkoord, geen
+//    betaalherinnering na betaling, geen bevestiging van een afspraak die is verzet.
+// Eén functie beslist; het scherm krijgt dezelfde uitkomst als `opnieuwKan` bij het bericht.
+
+// IS DIT BERICHT NOG VAN TOEPASSING? Een mislukt automatisch bericht blijft dagen in het
+// gesprek staan; intussen kan de klant akkoord zijn gegaan, betaald hebben of de afspraak
+// verzet. De verzendfuncties controleren dat zelf, maar "Opnieuw proberen" verstuurt de oude
+// tekst — dus hier dezelfde vragen, per soort bericht. Geeft de reden terug (gewone taal) of ''.
+// Een door een mens getypt bericht (Berichten, snel antwoord, testbericht) is nooit achterhaald.
+const MENS_GETYPT = /^(chat|snel antwoord|testbericht)\s*\(/i;
+function opnieuwAchterhaald(it) {
+  const by = String(it.by || '');
+  if (MENS_GETYPT.test(by)) return '';
+  const soort = /^onderweg\s*\(/i.test(by) ? 'onderweg' : by;
+  const order = it.orderId ? (db().orders || []).find((o) => o.id === it.orderId) : null;
+  const opdrachtWeg = it.orderId && !order
+    ? ((db().trash || []).some((o) => o.id === it.orderId) ? 'de opdracht staat in de prullenbak' : 'de opdracht bestaat niet meer') : '';
+  const dicht = order && order.status === 'afgerond' ? 'de opdracht is al afgerond'
+    : order && order.status === 'geannuleerd' ? 'de opdracht is geannuleerd' : '';
+  const inv = it.invoiceRef ? (db().invoices || []).find((i) => i.id === it.invoiceRef) : null;
+  const sinds = String(it.createdAt || '');
+  // Kwam er NA dit bericht al een nieuwer bericht van hetzelfde soort voor dezelfde offerte,
+  // factuur of opdracht (anders: hetzelfde nummer)? Dan is dát het bericht dat telt.
+  const tel = matchPhone(it.phone || '');
+  const nieuwer = (soorten) => (db().outbox || []).some((x) => x && x.id !== it.id && x.group === '__klant_dm__'
+    && soorten.includes(x.by) && String(x.createdAt || '') > sinds
+    && (it.invoiceRef ? x.invoiceRef === it.invoiceRef : it.orderId ? x.orderId === it.orderId : matchPhone(x.phone || '') === tel));
+  const NIEUWER = 'er is daarna al een nieuwer bericht hierover klaargezet';
+  const afspraakMs = order && order.appointmentAt ? new Date(order.appointmentAt).getTime() : NaN;
+  switch (soort) {
+    case 'offerte-opvolging':
+      if (!inv) return 'de offerte bestaat niet meer';
+      if (inv.status === 'goedgekeurd') return 'de klant is al akkoord met de offerte';
+      if (inv.status !== 'verzonden') return 'de offerte staat niet meer open';
+      return nieuwer(['offerte-opvolging']) ? NIEUWER : '';
+    case 'betaalherinnering':
+      if (!inv) return 'de factuur bestaat niet meer';
+      if (inv.status === 'betaald') return 'de factuur is al betaald';
+      if (inv.status !== 'verzonden') return 'de factuur staat niet meer open';
+      return nieuwer(['betaalherinnering']) ? NIEUWER : '';
+    case 'follow-up':
+      if (opdrachtWeg || dicht) return opdrachtWeg || dicht;
+      if (order && ((appointmentStatusKey() && order.status === appointmentStatusKey()) || afspraakMs > Date.now())) return 'er staat al een afspraak';
+      if (order && order.lastCustomerReplyAt && String(order.lastCustomerReplyAt) > sinds) return 'de klant heeft intussen gereageerd';
+      return nieuwer(['follow-up', 'offerte-opvolging']) ? NIEUWER : '';
+    case 'afspraakbevestiging':
+    case 'afspraakherinnering':
+      if (opdrachtWeg || dicht) return opdrachtWeg || dicht;
+      if (!order || !order.appointmentAt || Number.isNaN(afspraakMs)) return 'de afspraak is vervallen';
+      if (afspraakMs <= Date.now()) return 'de afspraak is al geweest';
+      if (it.afspraakAt && !zelfdeTijd(it.afspraakAt, order.appointmentAt)) return 'de afspraak is intussen verzet';
+      return nieuwer(soort === 'afspraakherinnering' ? ['afspraakbevestiging', 'afspraak-annulering', 'afspraakherinnering'] : ['afspraakbevestiging', 'afspraak-annulering']) ? 'er is daarna al een nieuwer bericht over deze afspraak klaargezet' : '';
+    case 'afspraak-annulering':
+      if (order && order.status !== 'geannuleerd' && afspraakMs > Date.now()) return 'er staat intussen weer een afspraak';
+      return nieuwer(['afspraakbevestiging', 'afspraak-annulering']) ? 'er is daarna al een nieuwer bericht over deze afspraak klaargezet' : '';
+    case 'review-verzoek':
+      if (opdrachtWeg) return opdrachtWeg;
+      if (order && order.status === 'geannuleerd') return 'de opdracht is geannuleerd';
+      return nieuwer(['review-verzoek']) ? NIEUWER : '';
+    case 'ontvangstbevestiging':
+      if (opdrachtWeg || dicht) return opdrachtWeg || dicht;
+      return nieuwer(['ontvangstbevestiging']) ? NIEUWER : '';
+    case 'onderweg':
+      return opdrachtWeg || dicht;
+    default: // een ander automatisch bericht: in elk geval niet als de opdracht weg is of er al een nieuwer staat
+      return opdrachtWeg || (by && nieuwer([by]) ? NIEUWER : '');
+  }
+}
+function opnieuwWeigering(it) {
+  if (!it) return { status: 404, error: 'Dit bericht staat niet meer in de wachtrij. Typ het opnieuw.' };
+  if (it.group && it.group !== '__klant_dm__') return { status: 400, error: 'Alleen een bericht aan een klant kan hier opnieuw worden verstuurd.' };
+  if (it.opnieuwAls) return { status: 409, error: 'Dit bericht is al opnieuw verstuurd.' };
+  if (it.status === 'queued') return { status: 409, error: 'Dit bericht staat al klaar om te worden verstuurd.' };
+  if (it.status !== 'failed') return { status: 409, error: 'Dit bericht is niet mislukt; opnieuw versturen is niet nodig.' };
+  const reden = String(it.lastResult || '');
+  if (it.dubbel || /^dubbel\b/i.test(reden)) return { status: 409, error: 'Dit bericht was dubbel: hetzelfde bericht stond al klaar voor deze klant. Het wordt niet nog een keer verstuurd.' };
+  if (it.ingetrokken || /^ingetrokken/i.test(reden)) return { status: 409, error: 'Dit bericht is ingetrokken omdat het niet meer nodig was. Het wordt niet alsnog verstuurd.' };
+  if (/^(niet bezorgd:|sjabloon geweigerd:)/i.test(reden)) return { status: 409, error: 'WhatsApp heeft dit bericht definitief geweigerd. Opnieuw proberen helpt niet: bel de klant of stuur een e-mail.' };
+  const cijfers = String(it.phone || '').replace(/\D/g, '');
+  if (/^geen geldig telefoonnummer/i.test(reden) || cijfers.length < 6 || cijfers.length > 13) return { status: 400, error: 'Bij dit bericht staat geen geldig telefoonnummer. Vul een 06-nummer in bij de klant en typ het bericht opnieuw.' };
+  if (it.invoiceId) return { status: 409, error: 'Dit bericht hoort bij een factuur of offerte. Verstuur die opnieuw vanuit de factuur zelf, dan klopt de status van de factuur ook.' };
+  const achterhaald = opnieuwAchterhaald(it);
+  if (achterhaald) return { status: 409, error: `Dit bericht is niet meer van toepassing: ${achterhaald}. Het wordt niet alsnog verstuurd.` };
+  if ((it.cloudTekstKlaar || !it.text) && !(it.media || []).slice(Number(it.cloudMediaKlaar) || 0).length) return { status: 409, error: 'Alles van dit bericht was al afgeleverd; er valt niets opnieuw te versturen.' };
+  const blokkade = klantWhatsappBlokkade();
+  if (blokkade) return { status: 409, error: blokkade };
+  return null;
+}
+app.post('/api/chats/outbox/:id/opnieuw', requireRole('admin', 'assistent'), (req, res) => {
+  // BEWUST zonder await: controleren en vastleggen gebeuren in één adem, dus een dubbele klik
+  // vindt bij de tweede aanroep `opnieuwAls` en krijgt 409.
+  const oud = (db().outbox || []).find((o) => o.id === req.params.id);
+  const nee = opnieuwWeigering(oud);
+  if (nee) return res.status(nee.status).json({ error: nee.error });
+  const alKlaar = Number(oud.cloudMediaKlaar) || 0;
+  const tekstKlaar = !!oud.cloudTekstKlaar;
+  const nieuw = {
+    id: id('out'), kind: oud.kind || 'whatsapp_customer', phone: oud.phone, group: '__klant_dm__',
+    text: tekstKlaar ? '' : (oud.text || ''),
+    status: 'queued', createdAt: now(), by: oud.by || '', opnieuwVan: oud.id, opnieuwDoor: req.user.name,
+  };
+  for (const veld of ['customerId', 'orderId', 'invoiceRef', 'bonLink', 'mediaTerugval', 'chatBijlage', 'afspraakAt']) if (oud[veld] !== undefined) nieuw[veld] = oud[veld];
+  const rest = (oud.media || []).slice(alKlaar);
+  if (rest.length) nieuw.media = rest;
+  // Wat al aankwam gaat niet nog eens mee, maar hoort in het gesprek wel bij dit bericht.
+  const toonTekst = (tekstKlaar ? oud.text : '') || oud.toonTekst || '';
+  if (toonTekst) nieuw.toonTekst = toonTekst;
+  if (oud.toonMedia || alKlaar > 0) nieuw.toonMedia = oud.toonMedia || oud.media;
+  // De regel in het gesprek van de opdracht wijst voortaan naar het nieuwe bericht, zodat daar
+  // de nieuwe status bij staat. Stond het bericht er zonder koppeling (automatisch bericht),
+  // dan de laatste uitgaande regel met dezelfde tekst van dezelfde dag.
+  const plat = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+  let gekoppeld = false;
+  for (const o of [...(db().orders || []), ...(db().trash || [])]) {
+    for (const t of o.thread || []) if (t.outboxId === oud.id) { t.outboxId = nieuw.id; gekoppeld = true; }
+  }
+  if (!gekoppeld && oud.orderId) {
+    const o = (db().orders || []).find((x) => x.id === oud.orderId);
+    const dag = String(oud.createdAt || '').slice(0, 10);
+    const regel = o && [...(o.thread || [])].reverse().find((t) => t.outgoing && t.channel === 'whatsapp' && !t.outboxId
+      && String(t.at || '').slice(0, 10) === dag && plat(t.body) === plat(oud.text || oud.toonTekst));
+    if (regel) { regel.outboxId = nieuw.id; gekoppeld = true; }
+  }
+  nieuw.threaded = gekoppeld;
+  oud.opnieuwAls = nieuw.id;
+  oud.opnieuwAt = now();
+  db().outbox.unshift(nieuw);
+  if (db().outbox.length > 1000) db().outbox.length = 1000;
+  logActivity(req.user.name, 'WhatsApp-bericht opnieuw verstuurd', `${oud.phone}: ${(oud.text || oud.toonTekst || bijlageOmschrijving((oud.media || []).map((m) => ({ filename: m.filename || m.name || 'bestand' })))).slice(0, 60)}`);
+  saveSoon();
+  res.json({ ok: true, id: nieuw.id });
+});
 
 // KLANTDOSSIER: alles van één klant op één scherm — gegevens, alle kaarten (ook
 // gearchiveerd), alle facturen/offertes en de omzet-totalen. Monteur alleen eigen.
@@ -1614,9 +2112,13 @@ app.post('/akkoord/:id/:sig', express.urlencoded({ extended: false, limit: '4kb'
   // GEEN HERINNERINGEN MEER (wens eigenaar 27 nov): klaarstaande opvolgberichten voor deze
   // offerte worden ingetrokken. Nieuwe komen er niet: een goedgekeurde offerte is "niet meer
   // open" voor de offerte-herinnering, en de opvolging op het bord slaat een besliste offerte over.
+  // Een herinnering die al MISLUKT was blijft mislukt, maar krijgt dezelfde markering: zo is hij
+  // niet alsnog met "Opnieuw proberen" de deur uit te sturen.
   for (const it of db().outbox || []) {
-    if (it.status !== 'queued' || !['offerte-opvolging', 'follow-up'].includes(it.by)) continue;
+    if (!['offerte-opvolging', 'follow-up'].includes(it.by)) continue;
     if (it.invoiceRef !== inv.id && !(inv.orderId && it.orderId === inv.orderId)) continue;
+    if (it.status === 'failed' && !it.ingetrokken) { it.ingetrokken = true; it.ingetrokkenReden = 'klant ging online akkoord met de offerte'; continue; }
+    if (it.status !== 'queued') continue;
     it.status = 'failed'; it.lastResult = 'ingetrokken: klant ging online akkoord met de offerte'; it.ingetrokken = true;
   }
   // WAAR ZIE JE HET TERUG? (wens eigenaar 27 nov: "ik zie het nergens in het CRM terug")
@@ -1775,9 +2277,23 @@ app.post('/api/customers/merge', requirePerm('customers'), (req, res) => {
     (db().mailUit || []).forEach((m) => { if (m.customerId === mid) m.customerId = primaryId; });
     (db().outbox || []).forEach((it) => { if (it.customerId === mid) it.customerId = primaryId; });
     (db().taken || []).forEach((t) => { if (t.customerId === mid) t.customerId = primaryId; });
-    for (const sleutel of ['_chatGelezen', '_chatGelezenMonteur', '_wachtAfgehandeld']) {
-      const marks = db().settings[sleutel];
-      if (marks && marks[mid]) { if (!marks[primaryId] || String(marks[mid]) > String(marks[primaryId])) marks[primaryId] = marks[mid]; delete marks[mid]; db().settings[sleutel] = { ...marks }; }
+    // Alle markeringen per gesprek verhuizen mee naar de hoofdklant: gelezen, afgehandeld,
+    // met de hand op ongelezen en vastgepind — de lijst van kantoor én die van elke monteur.
+    // (2 dec 2026: de lijsten per monteur zijn een niveau dieper en werden nooit verhuisd.)
+    const verhuis = (kaart) => {
+      if (!kaart || kaart[mid] === undefined) return kaart;
+      const uit = { ...kaart };
+      if (uit[primaryId] === undefined || String(merkTijd(uit[mid])) > String(merkTijd(uit[primaryId]))) uit[primaryId] = uit[mid];
+      delete uit[mid];
+      return uit;
+    };
+    for (const sleutel of ['_chatGelezen', '_wachtAfgehandeld', '_chatOngelezen', '_chatVast']) {
+      if (db().settings[sleutel]) db().settings[sleutel] = verhuis(db().settings[sleutel]);
+    }
+    for (const sleutel of ['_chatGelezenMonteur', '_chatOngelezenMonteur', '_chatVastMonteur']) {
+      const perMonteur = db().settings[sleutel];
+      if (!perMonteur) continue;
+      db().settings[sleutel] = Object.fromEntries(Object.entries(perMonteur).map(([wie, kaart]) => [wie, verhuis(kaart)]));
     }
     void db().invoices; void db().mailUit; void db().outbox; void db().taken;
     // ontbrekende gegevens aanvullen
@@ -3383,7 +3899,7 @@ app.get('/api/overview', requireAuth, (req, res) => {
       reacties: od.repliedList, afspraakGeweest: od.afspraakGeweest, offertesStil: od.staleQuotes,
       teFactureren: od.teFactureren, verlopenFacturen: od.verlopen, drsTeMelden: od.drs, onvolledig: od.onvolledig, campagneConcepten: od.campagneConcepten, akkoordOffertes: od.akkoordOffertes,
       bridge: { ingesteld: !!last && !TEST, stilMin: ageSec == null ? 0 : Math.floor(ageSec / 60) },
-      koppelFouten: monteur ? [] : (() => { try { return koppelingenOverzicht().regels.filter((r) => r.stand === 'fout' && r.sleutel !== 'waGroep').map((r) => ({ sleutel: r.sleutel, naam: r.naam, uitleg: r.uitleg })); } catch { return []; } })(),
+      koppelFouten: monteur ? [] : (() => { try { return koppelingenOverzicht().regels.filter((r) => r.stand === 'fout' && !['waGroep', 'geheugen'].includes(r.sleutel)).map((r) => ({ sleutel: r.sleutel, naam: r.naam, uitleg: r.uitleg })); } catch { return []; } })(),
       afgevinkt,
     };
     eerstDoen = eerstDoenLijst(invoer);
@@ -4030,10 +4546,12 @@ app.post('/api/ingest/whatsapp/cloud', async (req, res) => {
       } else if (st.status === 'failed') {
         const buitenVenster = st.code === 131047;
         const sjabloon = String(db().settings.whatsappCloudTemplate ?? 'keyservice_bericht').trim();
-        if (buitenVenster && sjabloon && item.text && !item.cloudTemplateTried) {
+        // Ook zonder tekst (alleen een foto/PDF), en MET de link naar de bijlage (2 dec 2026):
+        // anders kreeg de klant alleen de tekst en bleef de foto of factuur achterwege.
+        if (buitenVenster && sjabloon && (item.text || (item.media || []).length) && !item.cloudTemplateTried) {
           item.cloudTemplateTried = now();
           item.lastResult = 'buiten 24-uursvenster — wordt nogmaals verstuurd als sjabloon…';
-          const platteTekst = String(item.text).replace(/\s+/g, ' ').trim().slice(0, 900);
+          const platteTekst = sjabloonInhoud(item);
           // Ná de respons versturen (Meta wil snel een 200 terug).
           sjabloonMetReserve(item, platteTekst).then(() => {
             item.status = 'sent';
@@ -4889,6 +5407,22 @@ function sjabloonTekstMetLinks(tekst, links = []) {
   const ruimte = Math.max(40, 900 - linkDeel.length);
   return (String(tekst || '').replace(/\s+/g, ' ').trim().slice(0, ruimte) + linkDeel).trim();
 }
+// Alleen JPG en PNG neemt WhatsApp aan als FOTO; al het andere (ook webp/heic) gaat als
+// document, anders weigert Meta het en mislukt het hele bericht.
+const isWhatsappFoto = (m) => /^image\/(jpeg|png)$/i.test(String((m && m.mime) || ''));
+// De complete sjabloontekst van een bericht (buiten het 24-uursvenster): de eigen tekst plus
+// een ondertekende link per bijlage. Een bericht met ALLEEN een bijlage krijgt een neutrale
+// zin — een sjabloon zonder tekst bestaat niet, en zonder zin snapt de klant de link niet.
+// Eén functie voor de drie plekken waar een sjabloon vertrekt, zodat de link nergens ontbreekt.
+function sjabloonInhoud(it) {
+  const media = it.media || [];
+  const links = it.bonLink ? [it.bonLink] : media.slice(0, 3)
+    .map((m) => { const b = mediaBestand(m); return b ? `${CLOUD_UIT_ADRES()}/uploads/${b}?sig=${uploadSig(b)}` : ''; })
+    .filter(Boolean);
+  const tekst = String(it.text || '').trim()
+    || (media.length ? (media.every(isWhatsappFoto) ? 'Wij sturen u een foto.' : 'Wij sturen u een bestand.') : '');
+  return sjabloonTekstMetLinks(tekst, links);
+}
 
 // Sjabloon versturen MET reservewiel (12 aug 2026). Fout #132000 betekent: het
 // sjabloon verwacht een ander aantal invulvelden dan wij meesturen — in de praktijk:
@@ -4964,12 +5498,10 @@ async function runCloudOutbox() {
       // uur -> METEEN als sjabloon versturen. Dat is de enige manier die aankomt.
       const sjabloonNaam = String(db().settings.whatsappCloudTemplate ?? 'keyservice_bericht').trim();
       const venterOpen = klantSchreefRecent(it.phone);
-      if (!venterOpen && sjabloonNaam && it.text) {
-        const links = it.bonLink ? [it.bonLink] : (it.media || []).slice(0, 3)
-          .map((m) => { const f = mediaBestand(m); return f ? `${CLOUD_UIT_ADRES()}/uploads/${f}?sig=${uploadSig(f)}` : ''; })
-          .filter(Boolean);
-        const platteTekst = sjabloonTekstMetLinks(it.text, links);
-        await sjabloonMetReserve(it, platteTekst);
+      // Ook een bericht met ALLEEN een foto of PDF (2 dec 2026): dat ging eerst als vrij bericht
+      // de deur uit en kwam buiten het venster dus nooit aan.
+      if (!venterOpen && sjabloonNaam && (it.text || (it.media || []).length)) {
+        await sjabloonMetReserve(it, sjabloonInhoud(it));
         it.status = 'sent';
         it.doneAt = now();
         delete it.nextTryAt;
@@ -4993,9 +5525,8 @@ async function runCloudOutbox() {
         if (!bestand) { it.cloudMediaKlaar = mediaNr; continue; }
         // Ondertekende link (geen ingest-token in de URL): geldig voor precies dit bestand.
         const url = `${CLOUD_UIT_ADRES()}/uploads/${bestand}?sig=${uploadSig(bestand)}`;
-        const isFoto = /^image\//i.test(m.mime || '');
         const mediaMeta = await sendCloudMedia(it.phone, {
-          url, filename: m.filename || m.name || 'bestand.pdf', soort: isFoto ? 'image' : 'document',
+          url, filename: m.filename || m.name || 'bestand.pdf', soort: isWhatsappFoto(m) ? 'image' : 'document',
         });
         const mid = mediaMeta?.messages?.[0]?.id;
         if (mid) { ids.push(mid); it.cloudMsgIds = [...new Set([...(it.cloudMsgIds || []), mid])]; }
@@ -5020,11 +5551,7 @@ async function runCloudOutbox() {
         try {
           // Bijlages (bv. de factuur-PDF) kunnen niet ÍN een sjabloon mee, maar als
           // ondertekende LINK wél: de klant tikt en opent het bestand direct.
-          const links = it.bonLink ? [it.bonLink] : (it.media || []).slice(0, 3)
-            .map((m) => { const f = mediaBestand(m); return f ? `${CLOUD_UIT_ADRES()}/uploads/${f}?sig=${uploadSig(f)}` : ''; })
-            .filter(Boolean);
-          const platteTekst = [String(it.text || '').replace(/\s+/g, ' ').trim(), links.length ? `Bekijk hier: ${links.join(' ')}` : '']
-            .filter(Boolean).join(' ').slice(0, 900);
+          const platteTekst = sjabloonInhoud(it);
           it.cloudTemplateTried = now();
           const sjabloonAntwoord = await sendCloudTemplate(it.phone, sjabloon, [platteTekst], 'nl');
           it.status = 'sent';
@@ -5277,7 +5804,12 @@ function vervalOudeKlantItems(items) {
 function filterDubbeleItems(items) {
   const gezien = new Set();
   for (const it of items) {
-    const sleutel = `${it.phone || it.groupId || it.group || ''}|${String(it.text || '').trim()}`;
+    // Bij een klantbericht tellen de BIJLAGEN mee (2 dec 2026): twee verschillende foto's
+    // (zelfde of geen tekst) zijn twee berichten. Zelfde tekst met dezelfde bijlagen blijft
+    // dubbel. Groepsberichten houden de oude sleutel (zelfde opdracht = dubbel, wat er ook bij zit).
+    const klantDm = !it.group || it.group === '__klant_dm__';
+    const bestanden = klantDm ? (it.media || []).map((m) => mediaBestand(m || {})).filter(Boolean).join(',') : '';
+    const sleutel = `${it.phone || it.groupId || it.group || ''}|${String(it.text || '').trim()}${bestanden ? `|${bestanden}` : ''}`;
     if (!sleutel.startsWith('|') && gezien.has(sleutel)) {
       it.status = 'failed';
       it.doneAt = now();
@@ -6913,7 +7445,7 @@ app.get('/api/pulse', requireAuth, (req, res) => {
     // menu-item toont — zelfde bron als de groene tellers in de lijst, dus nooit meer
     // een badge die knippert tussen twee verschillende betekenissen. Monteur (15 aug):
     // zelfde teller, maar alleen over zijn eigen klanten.
-    chatsOngelezen: ['admin', 'assistent'].includes(req.user.role) ? chatsOngelezenTeller()
+    chatsOngelezen: ['admin', 'assistent'].includes(req.user.role) ? chatsOngelezenTeller(req)
       : (req.user.role === 'monteur' ? monteurChatsOngelezen(req) : 0),
     // DRS-opdrachten die nog niet aan DRS gemeld zijn (badge op de knop DRS-rapport).
     drsTeMelden: ['admin', 'assistent'].includes(req.user.role) ? drsTeMeldenTeller() : 0,
@@ -6982,18 +7514,17 @@ function pulseTellers() {
 // Gememoriseerd per monteur + wijzigingsversie (review-audit 15 aug): de pulse komt
 // elke 5 s van elk open scherm — zonder cache scant iedere monteur-tab continu alle
 // kaarten, berichten en de outbox. Zelfde bescherming als de admin-teller.
+// De teller IS de lijst (2 dec 2026): het aantal regels met een groene teller onder de eerste
+// 200 van de gesprekkenlijst. Zo kan de badge nooit een gesprek tellen dat je niet kunt openen.
+const telChatRegelsOngelezen = (req) => bouwChatLijst(req, { zonderWacht: true }).slice(0, CHAT_LIJST_MAX).filter((c) => c.unread > 0).length;
 const _monteurOngelezenCache = new Map(); // monteurId -> { v, n }
 function monteurChatsOngelezen(req) {
   try {
-    const sleutel = req.user.monteurId || req.user.id;
+    const sleutel = monteurSleutel(req);
     const v = changeVersion();
     const cached = _monteurOngelezenCache.get(sleutel);
     if (cached && cached.v === v) return cached.n;
-    const mijn = monteurChatKlanten(req);
-    let n = 0;
-    if (mijn && mijn.size) {
-      for (const [chatId] of telOngelezenChats(monteurEigenMarks(req))) if (mijn.has(chatId)) n++;
-    }
+    const n = telChatRegelsOngelezen(req);
     _monteurOngelezenCache.set(sleutel, { v, n });
     if (_monteurOngelezenCache.size > 50) _monteurOngelezenCache.clear();
     return n;
@@ -7002,12 +7533,13 @@ function monteurChatsOngelezen(req) {
 
 // Gememoriseerd per wijzigingsversie: de pulse wordt elke 5 s door elk scherm
 // aangeroepen; de telling zelf hoeft alleen opnieuw als er écht iets veranderde.
+// Beheerder en assistente delen dezelfde lijst, dus ook dezelfde uitkomst.
 let _chatsOngelezenCache = { v: -1, n: 0 };
-function chatsOngelezenTeller() {
+function chatsOngelezenTeller(req) {
   const v = changeVersion();
   if (_chatsOngelezenCache.v !== v) {
     let n = 0;
-    try { n = telOngelezenChats().size; } catch { n = 0; }
+    try { n = telChatRegelsOngelezen(req); } catch { n = 0; }
     _chatsOngelezenCache = { v, n };
   }
   return _chatsOngelezenCache.n;
@@ -7662,6 +8194,9 @@ app.get('/status', (req, res) => {
     mailVersturen: h ? !!(h.smtp && h.smtp.ok) : null,
     ai: h ? !!(h.ai && h.ai.ok) : null,
     whatsappBrug: TEST || brugMin === null ? null : brugMin <= 3,
+    // Werkgeheugen (2 dec 2026): ja zolang er minder dan 85% in gebruik is. Nee maakt de
+    // status "aandacht" (nooit 503): de server werkt nog, maar herstart zichzelf als het vol is.
+    geheugen: (() => { try { return geheugenOordeel(geheugenStand()).stand !== 'fout'; } catch { return null; } })(),
   };
   const aandacht = Object.values(onderdelen).some((v) => v === false);
   res.set('Cache-Control', 'no-store');
@@ -7791,6 +8326,7 @@ app.listen(PORT, () => {
   startEmailPoller();
   startWeeklyArchiver();
   startHealthMonitor();
+  startGeheugenMeting(); // elke minuut het werkgeheugen meten (alleen in het geheugen)
   startBackups();
   startFollowUps();
   startBackupMail();

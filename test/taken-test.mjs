@@ -197,6 +197,20 @@ console.log('\n== Verwijderen ==');
 ok('verwijderen', (await api('DELETE', `/api/taken/${nieuw.json.id}`)).status === 200);
 ok('is weg', !(await api('GET', '/api/taken')).json.some((t) => t.id === nieuw.json.id));
 
+// GROTE BIJLAGE OP EEN TAAK (2 dec 2026). De route viel onder de krappe grens van 2 MB voor
+// gewone verzoeken (alleen paden die op /attachments, /foto … eindigen kregen de ruime grens),
+// dus elke telefoonfoto boven ongeveer 1,5 MB gaf "Bestand te groot" — terwijl 25 MB mag.
+console.log('\n== Grote bijlage op een taak ==');
+await login('admin@keyservice.nl', 'admin123');
+const gt = await api('POST', '/api/taken', { titel: 'Taak met een grote foto' });
+const DRIE_MB = 3 * 1024 * 1024;
+const upG = await api('POST', `/api/taken/${gt.json.id}/bijlage`, { filename: 'grote-foto.jpg', mime: 'image/jpeg', dataBase64: Buffer.alloc(DRIE_MB, 7).toString('base64') });
+ok('foto van 3 MB op een taak wordt gewoon opgeslagen', upG.status === 200 && upG.json?.bijlagen?.length === 1 && upG.json.bijlagen[0].size === DRIE_MB, `${upG.status} ${JSON.stringify(upG.json).slice(0, 160)}`);
+ok('en is daarna te openen', upG.status === 200 && (await fetch(BASE + upG.json.bijlagen[0].url, { headers: { cookie } })).status === 200);
+const upTeGroot = await api('POST', `/api/taken/${gt.json.id}/bijlage`, { filename: 'te-groot.bin', mime: 'application/octet-stream', dataBase64: Buffer.alloc(26 * 1024 * 1024, 9).toString('base64') });
+ok('boven de 25 MB: nette weigering met uitleg', [400, 413].includes(upTeGroot.status) && /25 MB/.test(upTeGroot.json?.error || ''), `${upTeGroot.status} ${JSON.stringify(upTeGroot.json)}`);
+await api('DELETE', `/api/taken/${gt.json.id}`);
+
 console.log(`\n========== RESULTAAT: ${passed} geslaagd, ${failed} gefaald ==========`);
 if (bad.length) { console.log('Gefaald:', bad.join(' | ')); process.exit(1); }
 process.exit(0);

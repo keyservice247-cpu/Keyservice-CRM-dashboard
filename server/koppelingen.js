@@ -15,6 +15,7 @@ import { lastHealth } from './health.js';
 import { smtpConfigured } from './connectors/email-smtp.js';
 import { cloudConfigured } from './connectors/whatsapp-cloud.js';
 import { connectionInfo as agendaInfo } from './google.js';
+import { geheugenStand, geheugenOordeel } from './geheugen.js';
 
 const UUR = 3600000;
 const geleden = (iso, nu) => { const t = iso ? new Date(iso).getTime() : NaN; return Number.isFinite(t) ? Math.max(0, nu - t) : null; };
@@ -93,6 +94,20 @@ export function beoordeelKoppelingen(f = {}) {
   else if (!f.test && (bk === null || bk > 13 * UUR)) zet('opslag', 'Opslag en back-ups', 'let', bk === null ? 'Er is nog geen back-up gemaakt.' : `Laatste back-up is ${duurTekst(bk)} oud (hoort elke 6 uur).`, 'Instellingen → Systeem & back-ups → Back-ups.');
   else zet('opslag', 'Opslag en back-ups', 'goed', `Opslaan werkt${bk === null ? '' : ` · laatste back-up ${duurTekst(bk)} geleden`}${typeof f.schijfVrijMB === 'number' ? ` · ${Math.round(f.schijfVrijMB)} MB vrij` : ''}`);
 
+  // 9. Werkgeheugen van de server (2 dec 2026). Is het vol, dan herstart de server zichzelf.
+  // Ook in de testomgeving zichtbaar: daar is het geheugen het krapst.
+  {
+    const NAAM = 'Werkgeheugen van de server';
+    const g = f.geheugen || null;
+    const o = geheugenOordeel(g);
+    const WAT_BETEKENT = 'Is het geheugen vol, dan herstart de server zichzelf. Dat duurt ongeveer een minuut en er gaat niets verloren.';
+    const watNu = g ? `Render-dashboard → kies een groter abonnement (meer geheugen). Heeft het abonnement al meer dan ${g.limietMB} MB, zet dan GEHEUGEN_LIMIET_MB gelijk aan het geheugen van het abonnement.` : '';
+    if (!o.bekend) zet('geheugen', NAAM, 'goed', 'Nog geen meting van het werkgeheugen.');
+    else if (o.stand === 'fout') zet('geheugen', NAAM, 'fout', `Bijna vol: ${g.rssMB} van ${g.limietMB} MB in gebruik (${o.pct}%). ${WAT_BETEKENT}`, watNu);
+    else if (o.stand === 'let') zet('geheugen', NAAM, 'let', `Raakt vol: nu ${g.rssMB} van ${g.limietMB} MB in gebruik (${o.pct}%), hoogste stand in 24 uur ${o.piekMB} MB (${o.piekPct}%). ${WAT_BETEKENT}`, watNu);
+    else zet('geheugen', NAAM, 'goed', `Ruimte genoeg: ${g.rssMB} van ${g.limietMB} MB in gebruik (${o.pct}%) · hoogste stand in 24 uur ${o.piekMB} MB`);
+  }
+
   // Komt er nog iets binnen? (alle kanalen samen)
   const laatste = [f.laatsteMailIn, f.laatsteGroepIn, f.laatste1op1In, f.laatsteWebsiteIn].filter(Boolean).sort().pop() || null;
   const stilMs = geleden(laatste, nu);
@@ -107,6 +122,20 @@ export function beoordeelKoppelingen(f = {}) {
   // Wat aandacht vraagt bovenaan; de vaste volgorde blijft daarbinnen staan.
   const gesorteerd = regels.map((r, i) => ({ r, i })).sort((x, y) => (ERNST[x.r.stand] - ERNST[y.r.stand]) || (x.i - y.i)).map((x) => x.r);
   return { at: new Date(nu).toISOString(), stand, instroom, regels: gesorteerd };
+}
+
+/**
+ * Alarm bij een bijna vol werkgeheugen (hoogste stand van de laatste 24 uur op of boven 85%).
+ * Puur; de aanroeper stuurt hooguit één melding per dag.
+ * @returns {{titel, tekst}|null}
+ */
+export function geheugenAlarm(g) {
+  const o = geheugenOordeel(g);
+  if (!o.bekend || !o.piekBijnaVol) return null;
+  return {
+    titel: 'Werkgeheugen bijna vol',
+    tekst: `Het werkgeheugen van de server kwam in de laatste 24 uur tot ${o.piekMB} MB van de ${g.limietMB} MB (${o.piekPct}%); nu is ${g.rssMB} MB in gebruik. Is het vol, dan herstart de server zichzelf: dat duurt ongeveer een minuut en er gaat niets verloren, maar het CRM is dan even niet bereikbaar. Wat te doen: Render-dashboard → kies een groter abonnement (meer geheugen). Heeft het abonnement al meer dan ${g.limietMB} MB, zet dan GEHEUGEN_LIMIET_MB gelijk aan het geheugen van het abonnement.`,
+  };
 }
 
 /**
@@ -169,9 +198,10 @@ export function koppelFeiten() {
       fouten: (db().orders || []).filter((o) => !o.archivedWeek && !o.deletedAt && o.appointmentAt && o.googleSyncError && new Date(o.appointmentAt).getTime() > nu).length,
     },
     mailFouten24u: (db()._mailFailures || []).filter((x) => x && new Date(x.at).getTime() > sinds24u).length,
-    outboxMislukt24u: (db().outbox || []).filter((x) => x && x.status === 'failed' && x.group === '__klant_dm__' && !x.dubbel && !/^ingetrokken/i.test(String(x.lastResult || '')) && new Date(x.createdAt || 0).getTime() > sinds24u).length,
+    outboxMislukt24u: (db().outbox || []).filter((x) => x && x.status === 'failed' && x.group === '__klant_dm__' && !x.dubbel && !x.opnieuwAls && !/^ingetrokken/i.test(String(x.lastResult || '')) && new Date(x.createdAt || 0).getTime() > sinds24u).length,
     laatsteBackup: backups[0] ? backups[0].at : null,
     schijfVrijMB: (() => { try { const v = diskFreeMB(); return typeof v === 'number' ? v : null; } catch { return null; } })(),
+    geheugen: (() => { try { return geheugenStand(nu); } catch { return null; } })(),
   };
 }
 

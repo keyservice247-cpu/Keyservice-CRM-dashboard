@@ -149,6 +149,7 @@ const st = await fetch(BASE + '/status'); const stj = await st.json();
 ok('GET /status werkt zonder inlog (200) en zegt "goed"', st.status === 200 && stj.status === 'goed', JSON.stringify(stj).slice(0, 200));
 ok('alleen ja/nee en leeftijden — geen namen, nummers of tekst', Object.keys(stj).sort().join(',') === 'brugMinutenStil,gestartMinutenGeleden,laatsteControleMinutenGeleden,omgeving,onderdelen,status' && !/0611|Proef|@/.test(JSON.stringify(stj)) && Object.values(stj.onderdelen).every((v) => v === null || typeof v === 'boolean'));
 ok('wordt niet bewaard door de browser of een tussenstation', st.headers.get('cache-control') === 'no-store');
+ok('werkgeheugen staat erbij als ja/nee (2 dec 2026)', stj.onderdelen.geheugen === true, JSON.stringify(stj.onderdelen));
 
 // ---------- D1: tussenpersoon ----------
 console.log('\n== D1 — een tussenpersoon wordt nooit de klant ==');

@@ -347,6 +347,61 @@ try {
     await api('PATCH', '/api/settings', { trustpilot: { bcc: TP1, standaardAan: false } });
     ok('een ouder scherm dat het tweede adres niet meestuurt wist het niet', (await api('GET', '/api/settings')).json?.trustpilot?.bccSchuifpui === TP2);
   }
+  console.log('\n== 14. Berichten: e-mail met een foto of PDF erbij (2 dec 2026) ==');
+  {
+    cookie = ''; await api('POST', '/api/login', { email: 'admin@keyservice.nl', password: 'admin123' });
+    const upload = async (buf, mime, naam) => {
+      const r = await fetch(BASE + '/api/chats/bijlage?filename=' + encodeURIComponent(naam), { method: 'POST', headers: { 'content-type': mime, cookie }, body: buf });
+      return { status: r.status, json: await r.json().catch(() => null) };
+    };
+    const pdfBytes = Buffer.from('%PDF-1.4\n% proefdocument voor de e-mailbijlage\n' + 'q'.repeat(400));
+    const jpgBytes = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('proeffoto-' + 'r'.repeat(400))]);
+    const uPdf = (await upload(pdfBytes, 'application/pdf', 'Tekening schuifpui.pdf')).json.bijlage;
+    const uJpg = (await upload(jpgBytes, 'image/jpeg', 'slot.jpg')).json.bijlage;
+    const base64In = (mail, bytes) => mail.replace(/\r?\n/g, '').includes(bytes.toString('base64'));
+
+    // (a) klant MET een opdracht: de mail gaat uit met de bijlage, en het gesprek toont hem.
+    const kA = (await api('POST', '/api/customers', { name: 'Bijlage Klant', email: 'bijlage-a@example.nl' })).json;
+    const oA = (await api('POST', '/api/orders', { customerId: kA.id, title: 'Rhenen — schuifpui', status: 'open' })).json;
+    let voor = mails.length;
+    const sA = await api('POST', '/api/chats/' + kA.id + '/send', { kanaal: 'email', text: 'Hierbij de tekening en een foto van het slot.', bijlagen: [{ file: uPdf.file, filename: uPdf.filename, mime: uPdf.mime }, { file: uJpg.file, filename: uJpg.filename, mime: uJpg.mime }] });
+    const mA = mails.slice(voor).find((x) => /bijlage-a@example\.nl/i.test(x)) || '';
+    ok('e-mail met twee bijlagen verstuurd', sA.status === 200 && sA.json.kanaal === 'email' && sA.json.orderId === oA.id && !!mA, JSON.stringify(sA.json));
+    ok('de PDF zit als bijlage in de mail (naam, soort en inhoud)', /Content-Type: application\/pdf/i.test(mA) && /filename="?Tekening schuifpui\.pdf/i.test(mA) && base64In(mA, pdfBytes), mA.slice(0, 200));
+    ok('de foto ook', /Content-Type: image\/jpeg/i.test(mA) && /filename="?slot\.jpg/i.test(mA) && base64In(mA, jpgBytes));
+    ok('de tekst en de handtekening staan er gewoon in', /Hierbij de tekening en een foto van het slot\./.test(decodeer(mA)) && /Met vriendelijke groet/.test(decodeer(mA)));
+    const hA = ((await api('GET', '/api/customers/' + kA.id + '/history')).json.items || []).find((t) => t.outgoing && t.channel === 'email');
+    ok('in het gesprek: de e-mail met beide bijlagen en wie hem stuurde', hA && (hA.attachments || []).length === 2 && hA.attachments[0].url === '/uploads/' + uPdf.file && hA.attachments[1].kind === 'image' && hA.door && hA.door.automatisch === false && !!hA.door.naam, JSON.stringify(hA));
+
+    // (b) klant ZONDER opdracht, alleen een bijlage (geen tekst).
+    const kB = (await api('POST', '/api/customers', { name: 'Bijlage Los', email: 'bijlage-b@example.nl' })).json;
+    voor = mails.length;
+    const sB = await api('POST', '/api/chats/' + kB.id + '/send', { kanaal: 'email', bijlagen: [{ file: uPdf.file, filename: uPdf.filename, mime: uPdf.mime }] });
+    const mB = mails.slice(voor).find((x) => /bijlage-b@example\.nl/i.test(x)) || '';
+    ok('alleen een bijlage, zonder tekst: mag, en de PDF zit erin', sB.status === 200 && sB.json.orderId === null && base64In(mB, pdfBytes), JSON.stringify(sB.json));
+    const hB = ((await api('GET', '/api/customers/' + kB.id + '/history')).json.items || []).find((t) => t.outgoing && t.channel === 'email');
+    ok('losse e-mail (klant zonder opdracht) toont de bijlage ook in het gesprek', hB && hB.standalone === true && (hB.attachments || []).length === 1 && hB.attachments[0].filename === 'Tekening schuifpui.pdf', JSON.stringify(hB));
+    ok('de bijlage in het gesprek is te openen (ingelogd)', (await fetch(BASE + hB.attachments[0].url, { headers: { cookie } })).status === 200);
+    // (c) zonder tekst én zonder bijlage blijft geweigerd; verkeerd soort ook.
+    ok('leeg bericht per e-mail blijft geweigerd', (await api('POST', '/api/chats/' + kB.id + '/send', { kanaal: 'email', text: ' ' })).status === 400);
+    voor = mails.length;
+    const fout = await api('POST', '/api/chats/' + kB.id + '/send', { kanaal: 'email', text: 'met een fout bestand', bijlagen: [{ file: uPdf.file, filename: 'x.webp', mime: 'image/webp' }] });
+    ok('verkeerd soort bijlage → 400 en er gaat geen mail uit', fout.status === 400 && mails.length === voor, JSON.stringify(fout.json));
+  }
+  console.log('\n== 15. Back-up per e-mail: het bestand gaat vanaf schijf mee (2 dec 2026) ==');
+  {
+    const voor = mails.length;
+    const bm = await api('POST', '/api/backup/mail', { email: 'backup-proef@example.nl' });
+    const m = mails.slice(voor).find((x) => /backup-proef@example\.nl/i.test(x)) || '';
+    ok('back-up-mail verstuurd, met de aantallen in het antwoord', bm.status === 200 && bm.json.ok === true && bm.json.to === 'backup-proef@example.nl' && bm.json.counts.klanten > 0, JSON.stringify(bm.json));
+    const naam = (m.match(/filename="?(keyservice-backup-\d{4}-\d{2}-\d{2}\.json)/) || [])[1];
+    // De bijlage (base64) terug naar tekst: het moet de complete database zijn.
+    const deel = m.split(/filename="?keyservice-backup-[^\n]*\n/)[1] || '';
+    const b64 = (deel.split(/\n\n/)[1] || deel).split(/\n--/)[0].replace(/\s+/g, '');
+    let inhoud = null; try { inhoud = JSON.parse(Buffer.from(b64, 'base64').toString('utf8')); } catch { /* blijft null */ }
+    ok('de bijlage heet keyservice-backup-<datum>.json', !!naam, m.slice(0, 300));
+    ok('en is de VOLLEDIGE database (klanten, opdrachten, instellingen) — niet afgekapt', !!inhoud && Array.isArray(inhoud.customers) && inhoud.customers.some((c) => c.name === 'Betaal Klant') && Array.isArray(inhoud.orders) && inhoud.orders.length === bm.json.counts.opdrachten && !!inhoud.settings, inhoud ? Object.keys(inhoud).join(',') : 'bijlage niet leesbaar');
+  }
   void o2;
 } finally {
   proc.kill('SIGTERM');

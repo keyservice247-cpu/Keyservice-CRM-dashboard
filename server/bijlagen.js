@@ -8,6 +8,7 @@
 import { db } from './db.js';
 import { deleteFile } from './storage.js';
 
+export const CHAT_BIJLAGE_BEWAAR_DAGEN = 30;
 const bestandUitUrl = (url) => { const m = /\/uploads\/(att_[a-zA-Z0-9_.]+)/.exec(String(url || '')); return m ? m[1] : ''; };
 
 // Alle verwijzingen: kaarten, prullenbak, gesprekshistorie, losse berichten, taken,
@@ -21,9 +22,20 @@ export function alleBijlageVerwijzingen() {
   for (const m of db().messages || []) for (const a of m.attachments || []) if (a) uit.push(a);
   for (const t of db().taken || []) for (const a of t.bijlagen || []) if (a) uit.push(a);
   for (const i of db().invoices || []) if (i && i.waPdfFile) uit.push({ id: `inv:${i.id}`, file: i.waPdfFile, url: `/uploads/${i.waPdfFile}`, kind: 'file', mime: 'application/pdf' });
+  // Losse uitgaande e-mails uit Berichten (klant zonder opdracht) met een foto of PDF erbij.
+  for (const mu of db().mailUit || []) for (const a of mu.attachments || []) if (a) uit.push(a);
+  // Wachtrij: zolang een bericht klaarstaat hoort het bestand erbij. Een foto of PDF die vanuit
+  // BERICHTEN naar een klant ging (chatBijlage) blijft daarna nog 30 dagen meetellen: buiten
+  // het 24-uursvenster krijgt de klant een LINK naar het bestand, en die moet blijven werken —
+  // ook bij een gesprek zonder opdracht, waar verder niets naar het bestand wijst. Zo ruimt
+  // "Opschonen" het niet onder de klant vandaan op (2 dec 2026).
+  const grens = Date.now() - CHAT_BIJLAGE_BEWAAR_DAGEN * 86400000;
   for (const it of db().outbox || []) {
-    if (it && it.status === 'queued' && Array.isArray(it.media)) {
-      for (const m of it.media) { const f = m?.file || bestandUitUrl(m?.url); if (f) uit.push({ id: `out:${it.id}`, file: f, url: `/uploads/${f}`, kind: 'file', mime: m?.mime || '' }); }
+    if (!it || !Array.isArray(it.media)) continue;
+    const telt = it.status === 'queued' || (it.chatBijlage && new Date(it.doneAt || it.createdAt || 0).getTime() > grens);
+    if (!telt) continue;
+    for (const lijst of [it.media, it.toonMedia || []]) {
+      for (const m of lijst) { const f = m?.file || bestandUitUrl(m?.url); if (f) uit.push({ id: `out:${it.id}`, file: f, url: `/uploads/${f}`, kind: 'file', mime: m?.mime || '' }); }
     }
   }
   return uit;

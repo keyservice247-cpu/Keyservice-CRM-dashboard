@@ -64,6 +64,10 @@ try {
 
   const a = await login('eigenaar@voorbeeld.test', WW);
   ok('eigen beheerder uit ADMIN_EMAIL/ADMIN_PASSWORD kan inloggen', a.status === 200 && a.json?.user?.role === 'admin');
+  // Werkgeheugen (2 dec 2026): de regel staat er ook in de testomgeving.
+  const kopT = (await api('GET', '/api/koppelingen/status', null, a.cookie)).json;
+  const gehT = (kopT?.regels || []).find((r) => r.sleutel === 'geheugen');
+  ok('koppelingen-overzicht in de testomgeving: negen regels, met het werkgeheugen van de server', (kopT?.regels || []).length === 9 && gehT?.naam === 'Werkgeheugen van de server' && gehT?.stand === 'goed' && /van 512 MB/.test(gehT?.uitleg || ''), JSON.stringify(gehT));
   const health = await api('GET', '/api/health', null, a.cookie);
   ok('systeemcheck: mail "niet ingesteld"', /Niet ingesteld/.test(JSON.stringify(health.json?.smtp || {})) && /Niet ingesteld/.test(JSON.stringify(health.json?.imap || {})), JSON.stringify(health.json).slice(0, 200));
   for (const [e, w] of [['admin@keyservice.nl', 'admin123'], ['sara@keyservice.nl', 'sara123'], ['ahmed@keyservice.nl', 'ahmed123']]) {
@@ -122,8 +126,25 @@ try {
   console.log('\n== 5. Lokale testrunner (SESSION_SECRET=test): voorbeeldaccounts blijven werken ==');
   const D4 = mkdtempSync(join(tmpdir(), 'crm-testomg-d-'));
   await start(D4, { SESSION_SECRET: 'test', INGEST_TOKEN: 'test123' });
-  ok('admin-voorbeeldaccount werkt in de testrunner', (await login('admin@keyservice.nl', 'admin123')).status === 200);
+  const adm = await login('admin@keyservice.nl', 'admin123');
+  ok('admin-voorbeeldaccount werkt in de testrunner', adm.status === 200);
+  const st0 = await fetch(BASE + '/status'); const st0j = await st0.json();
+  ok('GET /status: werkgeheugen als ja/nee erbij, "ja" bij ruimte genoeg', st0.status === 200 && st0j.status === 'goed' && st0j.onderdelen.geheugen === true, JSON.stringify(st0j));
   await stop(); rmSync(D4, { recursive: true, force: true });
+
+  console.log('\n== 5b. Werkgeheugen bijna vol (grens kunstmatig laag gezet) ==');
+  const D5 = mkdtempSync(join(tmpdir(), 'crm-testomg-e-'));
+  await start(D5, { SESSION_SECRET: 'test', INGEST_TOKEN: 'test123', GEHEUGEN_LIMIET_MB: '40' });
+  const st1 = await fetch(BASE + '/status'); const st1j = await st1.json();
+  ok('GET /status: geheugen "nee" → status "aandacht", maar GEEN 503 (de server werkt nog)', st1.status === 200 && st1j.status === 'aandacht' && st1j.onderdelen.geheugen === false && st1j.onderdelen.database !== false, JSON.stringify(st1j));
+  ok('nog steeds alleen ja/nee: geen getallen over het geheugen in het openbare antwoord', Object.values(st1j.onderdelen).every((v) => v === null || typeof v === 'boolean') && !/MB|rss/i.test(JSON.stringify(st1j)));
+  const adm5 = await login('admin@keyservice.nl', 'admin123');
+  const kop5 = (await api('GET', '/api/koppelingen/status', null, adm5.cookie)).json;
+  const geh5 = (kop5?.regels || []).find((r) => r.sleutel === 'geheugen');
+  ok('koppelingen-overzicht: werkgeheugen staat bovenaan als "fout", met de grens uit GEHEUGEN_LIMIET_MB en wat je moet doen', kop5?.stand === 'fout' && kop5?.regels?.[0]?.sleutel === 'geheugen' && geh5?.stand === 'fout' && /van 40 MB/.test(geh5?.uitleg || '') && /herstart de server zichzelf/.test(geh5?.uitleg || '') && /Render-dashboard/.test(geh5?.watNu || ''), JSON.stringify(geh5));
+  const start5 = (await api('GET', '/api/overview', null, adm5.cookie)).json;
+  ok('op Start komt hiervoor geen regel "… werkt niet" (dat is geen koppeling die stuk is)', !(start5?.eerstDoen || []).some((p) => p.sleutel === 'koppeling:geheugen'), JSON.stringify((start5?.eerstDoen || []).map((p) => p.sleutel)));
+  await stop(); rmSync(D5, { recursive: true, force: true });
 
   console.log('\n== 6. Bestanden ==');
   const idx = readFileSync(new URL('../server/index.js', import.meta.url), 'utf8');

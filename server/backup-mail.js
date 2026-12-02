@@ -23,7 +23,10 @@ export async function sendBackupMail(toOverride) {
   save();
   snapshotJson(); // volledige, actuele JSON-kopie op schijf (ook met SQLite-opslag)
   const file = dbFilePath();
-  const content = fs.readFileSync(file);
+  // Het bestand gaat als PAD mee (2 dec 2026): de mailer leest het dan zelf in stukjes van
+  // schijf. Voorheen stond de hele database nog een keer in het werkgeheugen (plus de
+  // omgezette kopie voor de mail) — bij een grote database een flinke piek.
+  if (!fs.existsSync(file)) throw new Error('De kopie van de database voor de back-up is niet gevonden');
   const stamp = new Date().toISOString().slice(0, 10);
   const counts = {
     opdrachten: (db().orders || []).length,
@@ -40,7 +43,7 @@ Bewaar deze e-mail; de bijlage is een volledige kopie van alle gegevens en kan g
     to,
     subject: `Keyservice CRM — back-up ${stamp}`,
     text,
-    attachments: [{ filename: `keyservice-backup-${stamp}.json`, content }],
+    attachments: [{ filename: `keyservice-backup-${stamp}.json`, path: file, contentType: 'application/json' }],
   });
   db().settings._lastBackupMailAt = now();
   save();

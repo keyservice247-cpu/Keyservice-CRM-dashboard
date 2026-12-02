@@ -374,7 +374,7 @@ console.log('\n== Alle koppelingen in één oogopslag: wie mag het zien (24 nov 
   cookie = adminCookie;
   const k = await api('GET', '/api/koppelingen/status');
   const sleutels = (k.json?.regels || []).map((r) => r.sleutel).sort().join();
-  ok('beheerder: acht koppelingen met stand en uitleg in gewone taal', k.status === 200 && sleutels === 'agenda,ai,mailIn,mailUit,opslag,waGroep,waOfficieel,website' && k.json.regels.every((r) => ['goed', 'let', 'fout', 'uit'].includes(r.stand) && r.naam && r.uitleg) && !!k.json.instroom, sleutels);
+  ok('beheerder: acht koppelingen + het werkgeheugen van de server, met stand en uitleg in gewone taal', k.status === 200 && sleutels === 'agenda,ai,geheugen,mailIn,mailUit,opslag,waGroep,waOfficieel,website' && k.json.regels.every((r) => ['goed', 'let', 'fout', 'uit'].includes(r.stand) && r.naam && r.uitleg) && !!k.json.instroom, sleutels);
   ok('geen sleutel, wachtwoord of mailadres in het antwoord', !/test123|password|@keyservice|token/i.test(JSON.stringify(k.json)), JSON.stringify(k.json).slice(0, 200));
   await login('assistente@keyservice.nl', 'assist123');
   ok('assistente mag het overzicht zien (zij merkt een storing het eerst)', (await api('GET', '/api/koppelingen/status')).status === 200);

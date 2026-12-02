@@ -5,7 +5,8 @@ import { db, id, now, save, saveSoon, logActivity, diskFreeMB, noodOpruimronde, 
 import { TEST } from './omgeving.js';
 import { isDrsOrder } from './drs-rapport.js';
 import { merkVan, merkVanFactuur, merkNaam, reviewLinkVoor } from './merk.js';
-import { koppelingenOverzicht, koppelAlarmen } from './koppelingen.js';
+import { koppelingenOverzicht, koppelAlarmen, geheugenAlarm } from './koppelingen.js';
+import { geheugenStand } from './geheugen.js';
 import {
   getTerugkoppeling, getAppointmentMsg, getReviewRequest, getEmailSignature,
   getStatusLabels, isWhatsappOrderGroup, getBackupMail, groupIdForName,
@@ -45,8 +46,12 @@ const klantContact = (o) => {
 function trekAfspraakberichtenIn(orderId, reden) {
   let n = 0;
   for (const it of db().outbox || []) {
-    if (it.orderId !== orderId || it.status !== 'queued') continue;
+    if (it.orderId !== orderId) continue;
     if (!['afspraakbevestiging', 'afspraakherinnering', 'afspraak-annulering'].includes(it.by)) continue;
+    // Al MISLUKT: blijft mislukt met zijn eigen reden, maar is nu ook achterhaald — "Opnieuw
+    // proberen" in Berichten mag de oude tijd niet alsnog versturen (2 dec 2026).
+    if (it.status === 'failed' && !it.ingetrokken) { it.ingetrokken = true; it.ingetrokkenReden = reden; continue; }
+    if (it.status !== 'queued') continue;
     it.status = 'failed'; it.doneAt = now(); it.ingetrokken = true;
     it.lastResult = `ingetrokken: ${reden}`;
     n++;
@@ -149,7 +154,7 @@ export async function maybeSendAppointmentConfirm(order) {
     if (cfg.whatsappEnabled && c.phone) {
       const body = fill(cfg.whatsappBody, vars);
       trekAfspraakberichtenIn(order.id, 'vervangen door een nieuwere afspraakbevestiging');
-      db().outbox.unshift({ id: id('out'), kind: 'whatsapp_customer', phone: c.phone, group: '__klant_dm__', text: body, orderId: order.id, status: 'queued', createdAt: now(), by: 'afspraakbevestiging' });
+      db().outbox.unshift({ id: id('out'), kind: 'whatsapp_customer', phone: c.phone, group: '__klant_dm__', text: body, orderId: order.id, status: 'queued', createdAt: now(), by: 'afspraakbevestiging', afspraakAt: order.appointmentAt });
       order.thread = order.thread || [];
       order.thread.push({ id: id('thr'), channel: 'whatsapp', outgoing: true, sender: 'Keyservice (afspraakbevestiging)', body, at: now() });
       sent = true;
@@ -238,7 +243,7 @@ async function runAppointmentReminders() {
     }
     if (whatsappAutoAan('herinnering') && c.phone) {  // eigen knop (27 nov 2026); liep voorheen mee met de bevestiging
       const body = fill(cfg.reminderBody, vars);
-      db().outbox.unshift({ id: id('out'), kind: 'whatsapp_customer', phone: c.phone, group: '__klant_dm__', text: body, orderId: o.id, status: 'queued', createdAt: now(), by: 'afspraakherinnering' });
+      db().outbox.unshift({ id: id('out'), kind: 'whatsapp_customer', phone: c.phone, group: '__klant_dm__', text: body, orderId: o.id, status: 'queued', createdAt: now(), by: 'afspraakherinnering', afspraakAt: o.appointmentAt });
       o.thread = o.thread || []; o.thread.push({ id: id('thr'), channel: 'whatsapp', outgoing: true, sender: 'Keyservice (herinnering)', body, at: now() });
       sent = true;
     }
@@ -505,6 +510,13 @@ async function runWatchdog() {
       global._saveFailAlarmAt = 0;
       await alertAdmins('Database-opslag hersteld', 'Het wegschrijven van de database werkt weer. Alle wijzigingen worden weer veilig bewaard.');
     }
+  } catch { /* watchdog mag nooit crashen */ }
+  // WERKGEHEUGEN (2 dec 2026): kwam de server in de laatste 24 uur op of boven 85% van zijn
+  // geheugen, dan één melding per dag — vóórdat hij zichzelf herstart.
+  try {
+    const a = geheugenAlarm(geheugenStand());
+    const dag = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });
+    if (a && s._alerts.geheugenDag !== dag) { s._alerts.geheugenDag = dag; save(); await alertAdmins(a.titel, a.tekst); }
   } catch { /* watchdog mag nooit crashen */ }
   // Schijfruimte-bewaking: een volle schijf breekt bijlages, back-ups en (erger)
   // het wegschrijven van de database zelf. Onder de 150 MB vrij: alarm (1x/dag) +

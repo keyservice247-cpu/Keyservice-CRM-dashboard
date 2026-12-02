@@ -455,11 +455,11 @@ clear();
   await page.evaluate(() => goView('settings')); await page.waitForTimeout(1500);
   await instKies(page, 'koppel'); await page.waitForTimeout(900);
   const ko = await page.evaluate(() => { const k = document.querySelector('#koppelOverzichtKaart'); return { groep: k?.dataset.sg, zichtbaar: !!k && k.offsetParent !== null, eerste: document.querySelector('#settingsPanel .inst-inhoud > [data-sg="koppel"]')?.id, rijen: [...document.querySelectorAll('#koppelOverzicht .ko-rij')].map((r) => r.dataset.ko).sort().join(), kop: document.querySelector('#koppelOverzicht .ko-kop')?.textContent.trim(), instroom: !!document.querySelector('#koppelOverzicht .ko-instroom') }; });
-  ok('Instellingen → Koppelingen begint met "Alle koppelingen in één oogopslag": 8 koppelingen + of er nog iets binnenkomt', ko.groep === 'koppel' && ko.zichtbaar && ko.eerste === 'koppelOverzichtKaart' && ko.rijen === 'agenda,ai,mailIn,mailUit,opslag,waGroep,waOfficieel,website' && !!ko.kop && ko.instroom, JSON.stringify(ko));
+  ok('Instellingen → Koppelingen begint met "Alle koppelingen in één oogopslag": 8 koppelingen + het werkgeheugen + of er nog iets binnenkomt', ko.groep === 'koppel' && ko.zichtbaar && ko.eerste === 'koppelOverzichtKaart' && ko.rijen === 'agenda,ai,geheugen,mailIn,mailUit,opslag,waGroep,waOfficieel,website' && !!ko.kop && ko.instroom, JSON.stringify(ko));
   await page.click('#koppelOverzicht [data-ko-ververs]'); await page.waitForTimeout(600);
-  ok('Ververs haalt het overzicht opnieuw op', await page.evaluate(() => document.querySelectorAll('#koppelOverzicht .ko-rij').length === 8));
+  ok('Ververs haalt het overzicht opnieuw op', await page.evaluate(() => document.querySelectorAll('#koppelOverzicht .ko-rij').length === 9));
   await page.evaluate(() => openKoppelStatus()); await page.waitForTimeout(700);
-  ok('hetzelfde overzicht als venster (vanaf de werklijst op Start), met de weg naar Instellingen', await page.evaluate(() => !document.querySelector('#modalRoot').hidden && document.querySelectorAll('#koppelStatusVenster .ko-rij').length === 8 && !!document.querySelector('#ko-inst')));
+  ok('hetzelfde overzicht als venster (vanaf de werklijst op Start), met de weg naar Instellingen', await page.evaluate(() => !document.querySelector('#modalRoot').hidden && document.querySelectorAll('#koppelStatusVenster .ko-rij').length === 9 && !!document.querySelector('#ko-inst')));
   await page.evaluate(() => closeModal());
   await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(300);
   await page.evaluate(() => openKoppelStatus()); await page.waitForTimeout(700);
@@ -3089,6 +3089,260 @@ clear();
   await page.evaluate(() => goView('overview')); await page.waitForTimeout(500);
 }
 noErr('Online akkoord zichtbaar in het CRM');
+
+// ---------- BERICHTEN ZOALS WHATSAPP (2 dec 2026, wensen eigenaar per punt goedgekeurd) ----------
+// Lijst: menu per gesprek (⋯ / rechts klikken / lang indrukken), vegen, vastpinnen, ongelezen,
+// filters WhatsApp/E-mail, concept. Gesprek: datumregels, opdracht-knop, naam = dossier, nummer =
+// kopiëren, zoeken, standaardteksten, paperclip, oudere berichten, opnieuw proberen, wie stuurde het.
+// Telefoon: terugvegen vanaf de rand, terug-knop van het toestel, tabbladen vegen, foto's vegen en
+// inzoomen. En de teller: het getal op "Berichten" = het aantal gesprekken met een groene teller.
+clear();
+{
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const wa = (naam, tel, body, id) => page.evaluate(({ naam, tel, body, id }) => fetch('/api/ingest/whatsapp', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ingest-token': 'test123' }, body: JSON.stringify({ name: naam, body, fromPhone: tel, externalId: id }) }), { naam, tel, body, id });
+  await page.evaluate(async () => {
+    const h = { 'content-type': 'application/json', 'x-ingest-token': 'test123' };
+    await fetch('/api/ingest/email', { method: 'POST', headers: h, body: JSON.stringify({ from: 'Veeg Proefklant <veeg-proef@example.nl>', subject: 'Cilinder vervangen', text: 'Goedemiddag, wilt u mijn cilinder vervangen? Telefoon 06 4888 1234. Adres: Veegweg 5, 3901 AB Veenendaal.', externalId: 'br-veeg-mail' }) });
+    const rv = ((await (await fetch('/api/reviews?status=pending&limit=500')).json()).items || []).find((r) => /cilinder vervangen/i.test(JSON.stringify(r)));
+    if (rv) await fetch(`/api/reviews/${rv.id}/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  });
+  for (let i = 0; i < 24; i++) await wa('Veeg Proefklant', '+31648881234', i === 20 ? 'Het slot is van het merk Nemef, een oud slot.' : `Appje nummer ${i + 1} over het slot.`, `br-veeg-wa-${i}`);
+  const veegCid = await page.evaluate(async () => {
+    const c = (await (await fetch('/api/chats')).json()).find((x) => /Veeg Proefklant/.test(x.name));
+    if (c) await fetch(`/api/chats/${c.id}/send`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'Goedemiddag, morgen om 10 uur kan onze monteur langskomen.', kanaal: 'whatsapp' }) });
+    return c && c.id;
+  });
+  await wa('Tweede Veegklant', '+31611220001', 'Hallo, een vraag over een slot in Wageningen.', 'br-veeg-2');
+  await wa('Derde Veegklant', '+31611220002', 'Hallo, kunt u mij terugbellen over een schuifpui?', 'br-veeg-3');
+  // E-mail van een bekende klant ZONDER gesprek in de lijst: dit was de oorzaak van de "teller die
+  // niet klopt" (het getal telde hem mee, maar er was geen regel om te openen).
+  await page.evaluate(async () => {
+    await fetch('/api/customers', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Alleen Mailklant', email: 'alleen-mail@example.nl' }) });
+    await fetch('/api/ingest/email', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ingest-token': 'test123' }, body: JSON.stringify({ from: 'Alleen Mailklant <alleen-mail@example.nl>', subject: 'Vraag over mijn factuur', text: 'Goedemiddag, ik heb een vraag over mijn factuur van vorige maand.', externalId: 'br-alleen-mail' }) });
+  });
+  await page.evaluate(() => goView('chats')); await page.waitForTimeout(1500);
+  const telling = () => page.evaluate(async () => {
+    await loadChats(true); if (window._pulseTick) await window._pulseTick();
+    const p = await (await fetch('/api/pulse')).json();
+    return { badge: Number(document.querySelector('#chatBadge').hidden ? 0 : document.querySelector('#chatBadge').textContent), pulse: p.chatsOngelezen, groen: document.querySelectorAll('#chatList .chat-unread').length, lijst: (await (await fetch('/api/chats')).json()).filter((c) => c.unread > 0).length };
+  });
+  const t1 = await telling();
+  ok('TELLER KLOPT: het getal op "Berichten" = het aantal gesprekken met een groene teller (ook met een losse e-mail van een bekende klant)', t1.badge === t1.groen && t1.pulse === t1.lijst && t1.badge === t1.lijst && t1.badge >= 3 && await page.locator('.chat-rij', { hasText: 'Alleen Mailklant' }).locator('.chat-unread').count() === 1, JSON.stringify(t1));
+  // elk ongelezen gesprek openen → teller op 0
+  for (const naam of ['Alleen Mailklant', 'Tweede Veegklant', 'Derde Veegklant', 'Veeg Proefklant']) { const r = page.locator('.chat-rij', { hasText: naam }).first(); if (await r.locator('.chat-unread').count()) { await r.locator('.chat-item').click(); await page.waitForTimeout(500); } }
+  const openen = await page.evaluate(async () => { const l = await (await fetch('/api/chats')).json(); return l.filter((c) => c.unread > 0).map((c) => c.id); });
+  for (const id of openen) await page.evaluate((cid) => fetch(`/api/chats/${encodeURIComponent(cid)}/read`, { method: 'POST' }), id);
+  const t0 = await telling();
+  ok('TELLER KLOPT: zijn alle gesprekken gelezen, dan staat er geen getal meer', t0.badge === 0 && t0.pulse === 0 && t0.groen === 0, JSON.stringify(t0));
+
+  // --- laptop: menu per gesprek ---
+  const rij = page.locator('.chat-rij', { hasText: 'Tweede Veegklant' }).first();
+  await rij.hover(); await page.waitForTimeout(200);
+  ok('laptop: bij aanwijzen verschijnt het knopje voor meer acties', await rij.locator('.ci-meer').isVisible());
+  await rij.locator('.ci-meer').click(); await page.waitForTimeout(200);
+  ok('laptop: het menu toont Ongelezen, Vastpinnen en Telefoonnummer kopiëren', await page.locator('#chatMenu [data-actie="ongelezen"]').count() === 1 && await page.locator('#chatMenu [data-actie="vast"]').count() === 1 && await page.locator('#chatMenu [data-actie="kopieer"]').count() === 1);
+  await page.keyboard.press('Escape'); await page.waitForTimeout(150);
+  ok('Esc sluit het menu', await page.locator('#chatMenu').count() === 0);
+  await rij.locator('.chat-item').click({ button: 'right' }); await page.waitForTimeout(200);
+  ok('laptop: rechts klikken opent hetzelfde menu', await page.locator('#chatMenu [data-actie]').count() >= 3);
+  await page.click('#chatMenu [data-actie="ongelezen"]'); await page.waitForTimeout(900);
+  const tO = await telling();
+  ok('menu → "Markeer als ongelezen": groene teller bij het gesprek en het getal op Berichten gaat mee', await page.locator('.chat-rij', { hasText: 'Tweede Veegklant' }).locator('.chat-unread').count() === 1 && tO.badge === 1 && tO.pulse === 1, JSON.stringify(tO));
+  await page.locator('.chat-rij', { hasText: 'Derde Veegklant' }).first().locator('.chat-item').click({ button: 'right' }); await page.waitForTimeout(200);
+  await page.click('#chatMenu [data-actie="vast"]'); await page.waitForTimeout(900);
+  const vast = await page.evaluate(() => { const r = [...document.querySelectorAll('#chatList .chat-rij')]; return { eerste: r[0]?.textContent.includes('Derde Veegklant'), pin: !!r[0]?.querySelector('.ci-vast') }; });
+  ok('menu → "Vastpinnen": het gesprek staat bovenaan met een punaise', vast.eerste && vast.pin, JSON.stringify(vast));
+  await page.locator('.chat-rij', { hasText: 'Derde Veegklant' }).first().locator('.chat-item').click({ button: 'right' }); await page.waitForTimeout(200);
+  ok('een vastgepind gesprek biedt "Losmaken"', await page.locator('#chatMenu [data-actie="los"]').count() === 1);
+  await page.click('#chatMenu [data-actie="los"]'); await page.waitForTimeout(900);
+  ok('losmaken zet het gesprek terug op zijn gewone plek', !(await page.locator('#chatList .ci-vast').count()));
+  // filters
+  await page.click('.chat-filter[data-f="email"]'); await page.waitForTimeout(300);
+  const fE = await page.evaluate(() => [...document.querySelectorAll('#chatList .chat-rij')].every((r) => r.querySelector('.ci-kn.mail')) && document.querySelectorAll('#chatList .chat-rij').length >= 2);
+  await page.click('.chat-filter[data-f="whatsapp"]'); await page.waitForTimeout(300);
+  const fW = await page.evaluate(() => [...document.querySelectorAll('#chatList .chat-rij')].every((r) => r.querySelector('.ci-kn.wa')) && ![...document.querySelectorAll('#chatList .chat-rij')].some((r) => r.textContent.includes('Alleen Mailklant')));
+  ok('filters WhatsApp en E-mail tonen alleen de gesprekken via dat kanaal', fE && fW);
+  await page.click('.chat-filter[data-f="alle"]'); await page.waitForTimeout(300);
+  ok('laptop: alle filterknoppen staan in beeld (lopen door op een tweede regel)', await page.evaluate(() => { const l = document.querySelector('.chat-list-kolom').getBoundingClientRect(); return [...document.querySelectorAll('.chat-filter')].every((b) => { const r = b.getBoundingClientRect(); return r.right <= l.right + 1 && r.left >= l.left - 1; }); }));
+
+  // --- het gesprek ---
+  await page.locator('.chat-rij', { hasText: 'Veeg Proefklant' }).first().locator('.chat-item').click();
+  await page.waitForSelector('#cpMsgs .chat-msg', { timeout: 8000 }); await page.waitForTimeout(600);
+  const g = await page.evaluate(() => ({ dag: [...document.querySelectorAll('#cpMsgs .cp-dag')].map((d) => d.textContent), perBericht: document.querySelectorAll('#cpMsgs .chat-msg .cp-orderlink').length, kaart: document.querySelector('#cpCard')?.textContent.replace(/\s+/g, ' ').trim() || '', kleur: getComputedStyle(document.querySelector('#cpCard')).backgroundColor, door: [...document.querySelectorAll('#cpMsgs .chat-msg.out .wa-door')].map((d) => d.textContent.trim()), hist: !!(history.state && history.state.ksChat) }));
+  ok('gesprek: datumregel "Vandaag" tussen de berichten en de opdrachttitel staat niet meer boven elk bericht', g.dag.includes('Vandaag') && g.dag.length === 1 && g.perBericht === 0, JSON.stringify(g));
+  ok('gesprek: de opdracht staat als opvallende (gekleurde) knop met de titel in de kop', /^Opdracht: /.test(g.kaart) && !/rgba\(0, 0, 0, 0\)|255, 255, 255/.test(g.kleur), JSON.stringify([g.kaart, g.kleur]));
+  ok('gesprek: onder ons eigen bericht staat wie het stuurde', g.door.some((d) => /Beheerder|admin/i.test(d)), JSON.stringify(g.door));
+  ok('laptop: een open gesprek zet GEEN stap in de browsergeschiedenis (twee kolommen)', g.hist === false);
+  await page.click('#cpCard'); await page.waitForSelector('#modalRoot:not([hidden])', { timeout: 6000 }).catch(() => {}); await page.waitForTimeout(500);
+  ok('de opdracht-knop opent de opdracht', await page.evaluate(() => !document.querySelector('#modalRoot').hidden && /Cilinder|cilinder/.test(document.querySelector('#modal').textContent)));
+  await page.evaluate(() => { modalSchoon(); closeModal(); }); await page.waitForTimeout(300);
+  await page.click('#cpNaam'); await page.waitForTimeout(1000);
+  ok('klik op de naam opent het klantdossier', await page.evaluate(() => !document.querySelector('#modalRoot').hidden && /Veeg Proefklant/.test(document.querySelector('#modal').textContent)));
+  await page.evaluate(() => { modalSchoon(); closeModal(); }); await page.waitForTimeout(300);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
+  await page.click('#cpTel'); await page.waitForTimeout(400);
+  ok('klik op het nummer kopieert het en meldt "Telefoonnummer gekopieerd"', /Telefoonnummer gekopieerd/.test(await page.textContent('#toast')), await page.textContent('#toast'));
+  // zoeken in het gesprek
+  await page.click('#cpZoekKnop'); await page.fill('#cpZoekIn', 'nemef'); await page.waitForTimeout(600);
+  const z = await page.evaluate(() => ({ marks: document.querySelectorAll('#cpMsgs mark.cz').length, nu: document.querySelectorAll('#cpMsgs mark.cz.nu').length, tel: document.querySelector('#cpZoekTel').textContent, inBeeld: (() => { const m = document.querySelector('#cpMsgs mark.cz.nu'); const b = document.querySelector('#cpMsgs').getBoundingClientRect(); if (!m) return false; const r = m.getBoundingClientRect(); return r.top >= b.top && r.bottom <= b.bottom; })() }));
+  ok('zoeken in het gesprek: de treffer is geel gemarkeerd, staat in beeld en de teller zegt "1 van 1"', z.marks === 1 && z.nu === 1 && /1 van 1/.test(z.tel) && z.inBeeld, JSON.stringify(z));
+  await page.fill('#cpZoekIn', 'appje'); await page.waitForTimeout(600);
+  const z2 = await page.textContent('#cpZoekTel'); await page.click('#cpZoekVorige'); await page.waitForTimeout(300);
+  ok('meer treffers: met de pijltjes loop je erdoorheen', /van \d+/.test(z2) && (await page.textContent('#cpZoekTel')) !== z2, z2);
+  await page.fill('#cpZoekIn', 'zzzbestaatniet'); await page.waitForTimeout(500);
+  ok('niets gevonden wordt gewoon gezegd', /niets gevonden/.test(await page.textContent('#cpZoekTel')));
+  await page.click('#cpZoekSluit'); await page.waitForTimeout(300);
+  ok('zoeken sluiten haalt de markeringen weg', await page.locator('#cpMsgs mark.cz').count() === 0 && await page.locator('#cpZoekBalk').isHidden());
+  // oudere berichten laden
+  await page.evaluate((cid) => { _chatLimiet[cid] = 20; const p = document.querySelector('#chatPane'); delete p.dataset.chat; return renderChatPane(true); }, veegCid); await page.waitForTimeout(700);
+  const o1 = await page.evaluate(() => ({ knop: !!document.querySelector('#cpOuder'), n: document.querySelectorAll('#cpMsgs .chat-msg').length }));
+  await page.click('#cpOuder'); await page.waitForFunction(() => !document.querySelector('#cpOuder'), null, { timeout: 8000 }).catch(() => {}); await page.waitForTimeout(400);
+  const o2 = await page.evaluate(() => ({ knop: !!document.querySelector('#cpOuder'), n: document.querySelectorAll('#cpMsgs .chat-msg').length, top: document.querySelector('#cpMsgs').scrollTop }));
+  ok('"Oudere berichten laden": de rest komt erbij en je blijft staan waar je las (springt niet naar boven of beneden)', o1.knop && o1.n <= 20 && !o2.knop && o2.n >= 25 && o2.top > 0, JSON.stringify([o1, o2]));
+  // standaardteksten
+  await page.click('#cpSjabloon'); await page.waitForSelector('#cpSjabloonMenu .cp-sj-item', { timeout: 4000 });
+  ok('standaardteksten: het paneel legt uit hoe het werkt en wijst de beheerder naar Instellingen', /niets uit tot je op versturen tikt/.test(await page.textContent('#cpSjabloonMenu')) && await page.locator('#cpSjBeheer').count() === 1);
+  await page.locator('#cpSjabloonMenu .cp-sj-item').first().click(); await page.waitForTimeout(300);
+  const sjTekst = await page.inputValue('#cpText');
+  ok('standaardtekst: één tik zet hem in het typveld; er is nog niets verstuurd', sjTekst.length > 20 && await page.locator('#cpSjabloonMenu').count() === 0 && !(await page.locator('#cpMsgs .chat-msg.out', { hasText: sjTekst.slice(0, 25) }).count()));
+  await page.fill('#cpText', ''); await page.type('#cpText', '/'); await page.waitForTimeout(300);
+  ok('"/" in een leeg typveld opent de standaardteksten', await page.locator('#cpSjabloonMenu').count() === 1);
+  await page.keyboard.press('Escape'); await page.waitForTimeout(200); await page.fill('#cpText', '');
+  // {naam} wordt de klantnaam
+  await page.evaluate(() => { state.meta.templates = [{ id: 't1', title: 'Proef met naam', body: 'Beste {naam}, wij komen morgen.' }, ...(state.meta.templates || [])]; });
+  await page.click('#cpSjabloon'); await page.locator('#cpSjabloonMenu .cp-sj-item', { hasText: 'Proef met naam' }).click(); await page.waitForTimeout(200);
+  ok('standaardtekst: {naam} wordt de naam van de klant', (await page.inputValue('#cpText')) === 'Beste Veeg Proefklant, wij komen morgen.', await page.inputValue('#cpText'));
+  await page.fill('#cpText', '');
+  // paperclip: foto meesturen
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAoAAAAGCAYAAAD68A/GAAAAFklEQVR42mP8z8Dwn4EIwDiqkL4KAZ0jBf3bV1p1AAAAAElFTkSuQmCC', 'base64');
+  await page.setInputFiles('#cpFile', { name: 'slot.png', mimeType: 'image/png', buffer: png });
+  await page.waitForSelector('#cpBijlagen .cp-bijl-weg', { timeout: 8000 }).catch(() => {});
+  ok('paperclip: de gekozen foto staat als bijlage klaar boven het typveld (nog niet verstuurd)', await page.locator('#cpBijlagen .cp-bijl').count() === 1 && /slot/.test(await page.textContent('#cpBijlagen')));
+  await page.setInputFiles('#cpFile', { name: 'notitie.txt', mimeType: 'text/plain', buffer: Buffer.from('x') }); await page.waitForTimeout(500);
+  ok('paperclip: een ander soort bestand wordt geweigerd met uitleg', /alleen een foto of een PDF/.test(await page.textContent('#toast')) && await page.locator('#cpBijlagen .cp-bijl').count() === 1);
+  await page.fill('#cpText', 'Zo ziet het nieuwe slot eruit.'); await page.click('#cpSend'); await page.waitForTimeout(1500);
+  const metFoto = page.locator('#cpMsgs .chat-msg.out', { hasText: 'Zo ziet het nieuwe slot eruit.' });
+  ok('paperclip: het bericht staat in het gesprek mét de foto, en de bijlage-rij is weer leeg', await metFoto.count() === 1 && await metFoto.locator('.att-img').count() === 1 && await page.locator('#cpBijlagen').isHidden(), String(await metFoto.count()));
+  // mislukt bericht: "Opnieuw proberen" (antwoord van de server nagebootst)
+  let opnieuwGevraagd = '';
+  await page.route('**/api/customers/*/history*', async (route) => { const r = await route.fetch(); const j = await r.json(); const laatste = [...(j.items || [])].reverse().find((t) => t.outgoing && t.channel === 'whatsapp'); if (laatste) Object.assign(laatste, { waStatus: 'failed', waResult: 'niet verstuurd via het officiële nummer (3x geprobeerd): storing', opnieuwKan: true, outboxId: laatste.outboxId || 'out_proef' }); await route.fulfill({ response: r, json: j }); });
+  await page.route('**/api/chats/outbox/*/opnieuw', async (route) => { opnieuwGevraagd = route.request().url(); await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, id: 'out_nieuw' }) }); });
+  await page.evaluate(() => renderChatPane(true)); await page.waitForSelector('#cpMsgs .wa-opnieuw', { timeout: 6000 }).catch(() => {});
+  ok('mislukt appje: de reden staat eronder met de knop "Opnieuw proberen"', await page.locator('#cpMsgs .wa-opnieuw').count() === 1 && /3x geprobeerd/.test(await page.textContent('#cpMsgs .wa-foutregel')));
+  await page.click('#cpMsgs .wa-opnieuw'); await page.waitForTimeout(700);
+  ok('"Opnieuw proberen" vraagt de server het bericht opnieuw klaar te zetten en meldt dat', /\/api\/chats\/outbox\/[^/]+\/opnieuw$/.test(opnieuwGevraagd) && /opnieuw klaar/.test(await page.textContent('#toast')), opnieuwGevraagd);
+  await page.unroute('**/api/customers/*/history*'); await page.unroute('**/api/chats/outbox/*/opnieuw');
+  // concept in de lijst
+  await page.fill('#cpText', 'half antwoord dat nog niet weg is');
+  await page.locator('.chat-rij', { hasText: 'Tweede Veegklant' }).first().locator('.chat-item').click(); await page.waitForTimeout(700);
+  const concept = page.locator('.chat-rij', { hasText: 'Veeg Proefklant' }).first();
+  ok('concept: een getypt maar niet verstuurd bericht staat in de lijst als "Concept: …" (duidelijk anders dan een echt bericht)', await concept.locator('.ci-concept').count() === 1 && /half antwoord/.test(await concept.locator('.ci-last').textContent()) && await concept.locator('.ci-tick').count() === 0);
+  await concept.locator('.chat-item').click(); await page.waitForSelector('#cpText'); await page.waitForTimeout(500);
+  ok('concept: terug in het gesprek staat de tekst er weer', (await page.inputValue('#cpText')) === 'half antwoord dat nog niet weg is');
+  await page.fill('#cpText', ''); await page.waitForTimeout(200);
+  // smal laptopvenster
+  await page.setViewportSize({ width: 958, height: 700 }); await page.waitForTimeout(400);
+  const smal = await page.evaluate(() => ({ pane: Math.round(document.querySelector('#chatPane').getBoundingClientRect().width), docW: document.documentElement.scrollWidth, vw: innerWidth }));
+  ok('smal laptopvenster (958 px): het gesprek houdt genoeg breedte en niets valt buiten beeld', smal.pane >= 330 && smal.docW <= smal.vw, JSON.stringify(smal));
+  await page.setViewportSize({ width: 1280, height: 800 });
+}
+noErr('Berichten zoals WhatsApp (laptop)');
+
+// Telefoon, met een nagebootste vinger (echte touch-events via de browser zelf).
+{
+  const tp2 = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const tFout = []; tp2.on('pageerror', (e) => tFout.push(e.message));
+  await tp2.goto(BASE + '/login.html', { waitUntil: 'networkidle' });
+  await tp2.fill('input[type=email], input[name=email], #email', 'admin@keyservice.nl');
+  await tp2.fill('input[type=password], input[name=password], #password', 'admin123');
+  await Promise.all([tp2.waitForNavigation({ waitUntil: 'networkidle' }).catch(() => {}), tp2.click('button[type=submit], button')]);
+  await tp2.waitForSelector('.view:not([hidden])', { timeout: 10000 }).catch(() => {}); await tp2.waitForTimeout(800);
+  const cdp = await tp2.context().newCDPSession(tp2);
+  const veeg = async (x1, y1, x2, y2, stappen = 12, wacht = 16) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x1, y: y1 }] });
+    for (let i = 1; i <= stappen; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x1 + (x2 - x1) * i / stappen, y: y1 + (y2 - y1) * i / stappen }] }); await tp2.waitForTimeout(wacht); }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  await tp2.evaluate(async () => {
+    const h = { 'content-type': 'application/json', 'x-ingest-token': 'test123' };
+    await fetch('/api/ingest/whatsapp', { method: 'POST', headers: h, body: JSON.stringify({ name: 'Vierde Veegklant', body: 'Hallo, wanneer kunt u langskomen voor het slot?', fromPhone: '+31611220004', externalId: 'br-veeg-4' }) });
+    document.getElementById('pushHint')?.setAttribute('hidden', '');
+    return goView('chats');
+  });
+  await tp2.waitForSelector('#chatList .chat-rij', { timeout: 8000 }); await tp2.waitForTimeout(900);
+  const rijVan = (naam) => tp2.locator('.chat-rij', { hasText: naam }).first();
+  // lang indrukken = menu
+  let b = await rijVan('Vierde Veegklant').boundingBox();
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.x + 150, y: b.y + 30 }] });
+  await tp2.waitForTimeout(700);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await tp2.waitForTimeout(350);
+  ok('telefoon: lang indrukken op een gesprek opent het menu (en opent het gesprek niet)', await tp2.locator('#chatMenu [data-actie]').count() >= 3 && await tp2.evaluate(() => !document.querySelector('#chatsLayout').classList.contains('active-chat')));
+  await tp2.evaluate(() => sluitChatMenu());
+  // vegen naar rechts = gelezen
+  b = await rijVan('Vierde Veegklant').boundingBox();
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.x + 60, y: b.y + 30 }] });
+  for (let i = 1; i <= 8; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: b.x + 60 + i * 15, y: b.y + 31 }] }); await tp2.waitForTimeout(16); }
+  const tijdens = await tp2.evaluate(() => { const r = [...document.querySelectorAll('.chat-rij')].find((x) => x.textContent.includes('Vierde Veegklant')); const l = r.querySelector('.ci-veeg-r'); return { zichtbaar: getComputedStyle(l).display !== 'none', tekst: l.textContent.trim(), schuift: /translateX\(\d/.test(r.querySelector('.chat-item').style.transform) }; });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await tp2.waitForTimeout(1000);
+  ok('telefoon: tijdens het vegen schuift het gesprek mee en staat eronder wat er gaat gebeuren ("Gelezen")', tijdens.zichtbaar && /Gelezen/.test(tijdens.tekst) && tijdens.schuift, JSON.stringify(tijdens));
+  ok('telefoon: naar rechts vegen over een ongelezen gesprek zet het op gelezen', await rijVan('Vierde Veegklant').locator('.chat-unread').count() === 0);
+  // vegen naar links = afgehandeld (de klant wacht)
+  b = await rijVan('Vierde Veegklant').boundingBox();
+  await veeg(b.x + 330, b.y + 30, b.x + 170, b.y + 31); await tp2.waitForTimeout(1100);
+  ok('telefoon: naar links vegen over een wachtende klant = Afgehandeld (met Ongedaan maken)', await rijVan('Vierde Veegklant').locator('.ci-wacht').count() === 0 && /Afgehandeld/.test(await tp2.textContent('#toast')) && await tp2.locator('#toast .toast-undo').count() === 1, await tp2.textContent('#toast'));
+  // nog een keer naar links = vastpinnen
+  await tp2.evaluate(() => { document.querySelector('#toast').hidden = true; });
+  b = await rijVan('Vierde Veegklant').boundingBox();
+  await veeg(b.x + 330, b.y + 30, b.x + 170, b.y + 31); await tp2.waitForTimeout(1100);
+  ok('telefoon: naar links vegen over een gesprek zonder wachtende klant = vastpinnen', await rijVan('Vierde Veegklant').locator('.ci-vast').count() === 1 && await tp2.evaluate(() => document.querySelector('#chatList .chat-rij').textContent.includes('Vierde Veegklant')));
+  await tp2.evaluate(async () => { const c = (await (await fetch('/api/chats')).json()).find((x) => x.vast); if (c) await fetch(`/api/chats/${encodeURIComponent(c.id)}/vastpinnen`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ vast: false }) }); await loadChats(true); });
+  // een kort veegje of omlaag scrollen doet niets
+  b = await rijVan('Tweede Veegklant').boundingBox();
+  await veeg(b.x + 100, b.y + 30, b.x + 140, b.y + 31, 6); await tp2.waitForTimeout(500);
+  ok('telefoon: een kort veegje doet niets', await tp2.locator('#chatMenu').count() === 0 && await tp2.evaluate(() => !document.querySelector('#chatsLayout').classList.contains('active-chat')));
+  // gesprek openen
+  await rijVan('Veeg Proefklant').locator('.chat-item').click(); await tp2.waitForSelector('#cpMsgs .chat-msg', { timeout: 8000 }); await tp2.waitForTimeout(600);
+  const kop = await tp2.evaluate(() => { const r = (s) => { const e = document.querySelector(s); return e ? e.getBoundingClientRect() : null; }; const k = r('#cpCard'), t = r('#cpTel'), n = r('#cpNaam'); return { hist: !!(history.state && history.state.ksChat), kaartIn: !!k && k.right <= innerWidth + 1 && k.left >= 0, telIn: !!t && t.width > 40 && t.right <= innerWidth, naamIn: !!n && n.width > 40, docW: document.documentElement.scrollWidth, vw: innerWidth, send: (() => { const e = document.querySelector('#cpText').getBoundingClientRect(); return e.width; })() }; });
+  ok('telefoon: kop van het gesprek past (naam, nummer eronder, zoeken, opdracht-knop) en het typveld blijft bruikbaar breed', kop.kaartIn && kop.telIn && kop.naamIn && kop.docW <= kop.vw && kop.send >= 140, JSON.stringify(kop));
+  ok('telefoon: een open gesprek zet één eigen stap in de browsergeschiedenis', kop.hist === true);
+  const mb = await tp2.locator('#cpMsgs').boundingBox();
+  await tp2.fill('#cpText', 'tekst die moet blijven');
+  await veeg(mb.x + 300, mb.y + 200, mb.x + 60, mb.y + 205); await tp2.waitForTimeout(700);
+  ok('telefoon: in het gesprek naar links vegen = volgend tabblad (E-mail), getypte tekst blijft', await tp2.evaluate(() => document.querySelector('#cpTabs .cp-tab.aan')?.dataset.cptab) === 'email' && (await tp2.inputValue('#cpText')) === 'tekst die moet blijven');
+  await veeg(mb.x + 80, mb.y + 200, mb.x + 320, mb.y + 204); await tp2.waitForTimeout(700);
+  ok('telefoon: naar rechts vegen = terug naar WhatsApp', await tp2.evaluate(() => document.querySelector('#cpTabs .cp-tab.aan')?.dataset.cptab) === 'whatsapp');
+  await veeg(mb.x + 200, mb.y + 320, mb.x + 215, mb.y + 90); await tp2.waitForTimeout(400);
+  ok('telefoon: omhoog/omlaag scrollen wisselt nooit van tabblad', await tp2.evaluate(() => document.querySelector('#cpTabs .cp-tab.aan')?.dataset.cptab) === 'whatsapp');
+  await veeg(6, mb.y + 200, 70, mb.y + 202, 10, 30); await tp2.waitForTimeout(500);
+  ok('telefoon: een kort veegje vanaf de rand sluit het gesprek niet', await tp2.evaluate(() => document.querySelector('#chatsLayout').classList.contains('active-chat') && !document.querySelector('#chatPane').style.transform));
+  await veeg(6, mb.y + 200, 300, mb.y + 206); await tp2.waitForTimeout(800);
+  ok('telefoon: vanaf de linkerrand naar rechts vegen = terug naar de lijst', await tp2.evaluate(() => !document.querySelector('#chatsLayout').classList.contains('active-chat') && !(history.state && history.state.ksChat)) && await tp2.locator('#chatList').isVisible());
+  // terug-knop van het toestel
+  await rijVan('Veeg Proefklant').locator('.chat-item').click(); await tp2.waitForSelector('#cpMsgs .chat-msg'); await tp2.waitForTimeout(500);
+  await tp2.goBack().catch(() => {}); await tp2.waitForTimeout(700);
+  ok('telefoon: de terug-knop van het toestel sluit het gesprek en je blijft in het CRM', await tp2.evaluate(() => !document.querySelector('#chatsLayout').classList.contains('active-chat') && location.pathname === '/' && state.view === 'chats') && await tp2.locator('#chatList').isVisible());
+  // terug met een foto open: eerst de foto dicht, het gesprek blijft
+  await rijVan('Veeg Proefklant').locator('.chat-item').click(); await tp2.waitForSelector('#cpMsgs .chat-msg'); await tp2.waitForTimeout(500);
+  await tp2.evaluate(() => openLightbox([{ url: '/img/logo-factuur.png' }, { url: '/icons/icon-512.png' }, { url: '/img/logo-factuur.png' }], 0)); await tp2.waitForTimeout(400);
+  const teller = () => tp2.textContent('.lightbox .lb-counter');
+  await veeg(300, 420, 80, 424, 10, 12); await tp2.waitForTimeout(300);
+  const f1 = await teller();
+  await veeg(80, 420, 300, 424, 10, 12); await tp2.waitForTimeout(300);
+  ok('foto: vegen naar links/rechts = volgende/vorige foto', /2 \/ 3/.test(f1) && /1 \/ 3/.test(await teller()), f1);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 170, y: 420, id: 1 }, { x: 220, y: 420, id: 2 }] });
+  for (let i = 1; i <= 8; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 170 - i * 10, y: 420, id: 1 }, { x: 220 + i * 10, y: 420, id: 2 }] }); await tp2.waitForTimeout(12); }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await tp2.waitForTimeout(300);
+  const zoom = await tp2.evaluate(() => document.querySelector('.lightbox .lb-img').style.transform);
+  ok('foto: twee vingers uit elkaar = inzoomen', /scale\((2|3|4|5)/.test(zoom), zoom);
+  await tp2.goBack().catch(() => {}); await tp2.waitForTimeout(600);
+  ok('telefoon: terug-knop met een foto open sluit eerst de foto; het gesprek blijft open', await tp2.evaluate(() => !document.querySelector('.lightbox') && document.querySelector('#chatsLayout').classList.contains('active-chat') && !!(history.state && history.state.ksChat)));
+  await tp2.evaluate(() => openLightbox([{ url: '/img/logo-factuur.png' }], 0)); await tp2.waitForTimeout(300);
+  await veeg(195, 300, 200, 520, 10, 12); await tp2.waitForTimeout(400);
+  ok('foto: omlaag vegen sluit de foto', await tp2.evaluate(() => !document.querySelector('.lightbox')));
+  await tp2.fill('#cpText', '');
+  ok('Berichten zoals WhatsApp (telefoon): geen JS-fout', tFout.length === 0, tFout.slice(0, 3).join(' | '));
+  await tp2.close();
+}
 
 console.log(`\n========== BROWSER: ${pass} geslaagd, ${fail} gefaald ==========`);
 await browser.close();
