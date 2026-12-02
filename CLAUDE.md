@@ -764,6 +764,36 @@ eigenaar 23 nov: de roadmap uitvoeren, ALLES EERST OP DE TESTOMGEVING, `main` pa
   een invoerveld in het gesprek dat de verversing niet mag tegenhouden hoort in
   `veldInHertekenGebied`; een nieuwe actie op een gesprek loopt via `chatActie` (dan werkt hij
   vanzelf in menu én veeg); tijdens een veeg staat `window._dragging` aan.
+  EINDCONTROLE VÓÓR DE LIVEGANG (2 dec 2026; vijf onafhankelijke controleurs, elke bevinding door een
+  tweede nagelopen: 19 echte punten, alle hersteld en als controle vastgelegd):
+  (a) VEGEN KAN NOOIT MEER BLIJVEN HANGEN. Een aanraking blijft horen bij het element waar hij begon;
+  werd dat intussen vervangen (live-verversing, antwoord van de server), dan kwam het loslaten nooit
+  bij de lijst/het gesprek aan: gesprek 80 px scheef met de verstuurknop uit beeld, veeg-actie kwijt
+  en `_dragging` hield 20 s lang ELKE verversing tegen. Nu: `volgAanraking(doel, beweeg, eind)` zet
+  bewegen/loslaten op het AANGERAAKTE ELEMENT; hertekenen wacht tot de vinger los is
+  (`_chatLijstVinger`, `_chatVeegSinds`/`chatVeegBezig()`, `_chatLijstNaVeeg`/`_chatPaneNaVeeg`,
+  `chatNaVeeg()`); het 20-s-vangnet zet ook het gesprek recht. REGEL: een veeg-luisteraar voor
+  touchmove/touchend NOOIT op een ouder-element waarvan de inhoud hertekend wordt.
+  (b) LAPTOP: verstuurknop, typveld en klantnaam passen vanaf 821 px (lijst 186/224 px, kanaalknop
+  alleen icoon tot 1200 px); lijst en gesprek eindigen BINNEN het venster: `zetChatHoogte()` meet
+  waar ze beginnen (`--chat-boven`, `--chat-lijst-boven`) i.p.v. een vast getal (de verstuurbalk
+  begon op 1366×768 onder het beeld).
+  (c) HET OPEN GESPREK BLIJFT GELEZEN als er een bericht in komt (`leesOpenGesprek()`: alleen als
+  het venster zichtbaar is én de focus heeft, nooit bij een met de hand op ongelezen gezet gesprek;
+  ook bij terugkomst in het venster). Staat het scherm op de achtergrond, dan telt het bericht
+  gewoon als ongelezen — er wordt nooit iets gelezen gemeld waar niemand naar keek.
+  (d) VERSTUREN: alleen wat echt is verstuurd gaat uit het typveld (doortypen of een foto kiezen
+  tijdens het versturen blijft staan); een bericht boven 4000 tekens (WhatsApp) / 50.000 (e-mail)
+  wordt GEWEIGERD met uitleg in plaats van stil afgekapt (`chatTekstTeLang`); een bestand moet echt
+  JPG/PNG/PDF zijn (eerste bytes, scherm én server: `inhoudPastBijSoort`); uploads tellen per
+  gesprek (`_chatUploadBezig[cid]`); een bijlage die klaarstaat staat in sessionStorage
+  (`ksChatBijlagen`) en in de lijst als "Concept: 1 bijlage klaar…".
+  (e) "/" + Enter kiest een standaardtekst en verstuurt niets; verder typen achter de "/" zoekt;
+  pijltjes lopen door de lijst; alleen een "/" versturen kan niet.
+  (f) Zoeken zegt "niet in de laatste N" + knop "ook ouder zoeken" (`#cpZoekOuder`, laadt tot 2000);
+  lijst en gesprek houden hun plek als er een bericht bijkomt (anker op `data-cid` / `data-mid`);
+  de ⋯-knop is met Tab bereikbaar en Esc geeft de focus terug; nachtmodus-tab "Alles" leesbaar;
+  na verversen met een open gesprek blijft er geen dode terug-stap achter.
 - **WERKGEHEUGEN IN BEELD (2 dec 2026, vraag eigenaar "houdt Render dit vol? ik kreeg een mail dat
   het geheugen vol zit"):** gemeten met een nagebootste database van 55 MB: in rust 270–470 MB,
   pieken tot 500–900 MB bij een back-up of meerdere schermen tegelijk — het Starter-abonnement
