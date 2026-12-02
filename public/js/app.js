@@ -448,7 +448,7 @@ const PULSE_HERTEKEN = { overview: '.ov-dyn', board: '#board', inbox: '#reviewLi
 function isInvoerVeld(a) { return !!a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable); }
 function veldInHertekenGebied(view) {
   const a = document.activeElement;
-  if (!isInvoerVeld(a) || a.id === 'cpText') return false; // het chat-typveld wordt nooit aangeraakt
+  if (!isInvoerVeld(a) || ['cpText', 'cpZoekIn', 'cpSjZoek'].includes(a.id)) return false; // het chat-typveld en de zoekvelden van het gesprek worden nooit hertekend
   const sel = PULSE_HERTEKEN[view];
   return !!(sel && a.closest && a.closest(sel));
 }
@@ -467,6 +467,7 @@ function ietsOnbewaard({ herlaad = false } = {}) {
   try {
     if (!$('#modalRoot')?.hidden && modalHeeftWijzigingen()) return 'een open venster';
     if (($('#cpText')?.value || '').trim()) return 'een getypt bericht';
+    if (state.view === 'chats' && _chatActive && (_chatBijlagen[_chatActive] || []).length) return 'een bijlage die nog niet is verstuurd';
     if (state.view === 'settings' && instellingenGewijzigd().length) return 'Instellingen';
     if (!herlaad && invoerSnapshot($('#reviewList')).length) return 'een correctie in de inbox';
     if (($('#tkSnelTitel')?.value || '').trim()) return 'een nieuwe taak';
@@ -699,14 +700,15 @@ async function loadChats(fromPulse) {
     // Zoeken filtert de lijst lokaal (naam / telefoon / e-mail / opdrachttitel), 150 ms debounce.
     let zoekTimer = null;
     $('#chatZoek').oninput = () => { clearTimeout(zoekTimer); zoekTimer = setTimeout(() => { _lastChatListHtml = ''; tekenChatLijst(_chatList); }, 150); };
+    bindChatVeeg();
   }
   if (!fromPulse) renderChatStatus();
   // Op de TELEFOON begint het scherm altijd met de lijst: het open gesprek van de
   // vorige keer zou anders de hele lijst verbergen en je weet niet meer waar je bent.
   // Op desktop (twee kolommen) blijft het open gesprek juist netjes staan.
   if (!fromPulse && _chatActive && window.matchMedia('(max-width: 820px)').matches) {
-    _chatActive = null; _lastChatMsgsHtml = '';
-    const p = $('#chatPane'); if (p) { p.innerHTML = '<div class="cp-empty muted">Kies een gesprek</div>'; delete p.dataset.chat; }
+    _chatActive = null; _lastChatMsgsHtml = ''; _chatHist = null; chatHistorieWeg();
+    const p = $('#chatPane'); if (p) { p.innerHTML = '<div class="cp-empty muted">Kies een gesprek</div>'; delete p.dataset.chat; delete p.dataset.tab; }
   }
   $('#chatsLayout')?.classList.toggle('active-chat', !!_chatActive);
   syncChatStatusBar();
@@ -785,21 +787,48 @@ function chatVinkjeHTML(c) {
 function chatFilterTellers(list) {
   return { ongelezen: list.filter((c) => c.unread > 0).length, wacht: list.filter((c) => c.wacht).length };
 }
+// Loopt dit gesprek (ook) via dit kanaal? Voor de filters WhatsApp / E-mail (2 dec 2026).
+function chatHeeftKanaal(c, kanaal) {
+  const kn = Array.isArray(c.kanalen) && c.kanalen.length ? c.kanalen : [c.lastKanaal || 'whatsapp'];
+  return kn.includes(kanaal);
+}
 function tekenChatFilters(list) {
   const el = $('#chatFilters'); if (!el) return;
   const t = chatFilterTellers(list || []);
   const knoppen = [['alle', 'Alle', 0], ['ongelezen', 'Ongelezen', t.ongelezen]];
   if (state.me?.role !== 'monteur') knoppen.push(['wacht', 'Wacht op antwoord', t.wacht]);
+  knoppen.push(['whatsapp', 'WhatsApp', 0], ['email', 'E-mail', 0]);
   const html = knoppen.map(([k, l, n]) => `<button type="button" class="chat-filter${_chatFilter === k ? ' active' : ''}" data-f="${k}" role="tab" aria-selected="${_chatFilter === k}">${l}${n ? ` <span class="chat-filter-n">${n}</span>` : ''}</button>`).join('');
   if (el.innerHTML !== html) {
     el.innerHTML = html;
     $$('.chat-filter', el).forEach((b) => b.onclick = () => { _chatFilter = b.dataset.f; _lastChatListHtml = ''; tekenChatLijst(_chatList); $('#chatList') && ($('#chatList').scrollTop = 0); });
   }
 }
+// De twee tellers (zijbalk + onderbalk) uit de lijst zelf: aantal gesprekken met iets ongelezens.
+function zetChatBadges() {
+  const n = (_chatList || []).filter((c) => c.unread > 0).length;
+  for (const b of [$('#chatBadge'), $('#bnChatBadge')]) if (b) { b.textContent = n; b.hidden = n === 0; }
+}
+// Wat doet een veeg over een gesprek in de lijst? (2 dec 2026) Naar RECHTS: gelezen/ongelezen.
+// Naar LINKS: Afgehandeld als de klant wacht, anders vastpinnen/losmaken. Het label onder de
+// rij laat tijdens het vegen zien wat er gaat gebeuren. Zelfde acties als het menu (⋯ / rechts
+// klikken / lang indrukken), zodat het op de laptop precies zo werkt.
+function chatVeegActies(c) {
+  const kantoor = state.me?.role !== 'monteur';
+  return {
+    rechts: c.unread > 0 ? { actie: 'gelezen', label: 'Gelezen', icoon: 'check' } : { actie: 'ongelezen', label: 'Ongelezen', icoon: 'message' },
+    links: (c.wacht && kantoor) ? { actie: 'afgehandeld', label: 'Afgehandeld', icoon: 'check' }
+      : (c.vast ? { actie: 'los', label: 'Losmaken', icoon: 'pin' } : { actie: 'vast', label: 'Vastpinnen', icoon: 'pin' }),
+  };
+}
 function tekenChatLijst(list) {
   tekenChatFilters(list);
   const q = ($('#chatZoek')?.value || '').trim().toLowerCase();
-  const filter = _chatFilter === 'ongelezen' ? (c) => c.unread > 0 : _chatFilter === 'wacht' ? (c) => c.wacht : () => true;
+  const filter = _chatFilter === 'ongelezen' ? (c) => c.unread > 0
+    : _chatFilter === 'wacht' ? (c) => c.wacht
+      : _chatFilter === 'whatsapp' ? (c) => chatHeeftKanaal(c, 'whatsapp')
+        : _chatFilter === 'email' ? (c) => chatHeeftKanaal(c, 'email')
+          : () => true;
   const zichtbaar = (list || []).filter((c) => filter(c) && chatMatcht(c, q));
   const rij = (c) => {
     const ongelezen = c.unread > 0;
@@ -807,20 +836,33 @@ function tekenChatLijst(list) {
     // Via welk kanaal loopt dit gesprek? Groen WhatsApp-icoon en/of blauwe envelop.
     const kn = Array.isArray(c.kanalen) && c.kanalen.length ? c.kanalen : [c.lastKanaal || 'whatsapp'];
     const kanalen = `<span class="ci-kanalen">${kn.includes('whatsapp') ? `<span class="ci-kn wa" title="WhatsApp">${icon('whatsapp', 12)}</span>` : ''}${kn.includes('email') ? `<span class="ci-kn mail" title="E-mail">${icon('mail', 12)}</span>` : ''}</span>`;
+    // CONCEPT (zoals WhatsApp): je hebt in dit gesprek iets getypt dat nog NIET is verstuurd.
+    // Alleen bij een gesprek dat niet open staat; duidelijk anders dan een echt bericht.
+    const concept = c.id !== _chatActive ? String(_chatConcept[c.id] || '').trim() : '';
+    const laatste = concept
+      ? `<span class="ci-concept" title="Getypt, maar nog niet verstuurd. Open het gesprek om het te versturen of weg te halen.">Concept:</span> ${esc(concept.replace(/\s+/g, ' ').slice(0, 80))}`
+      : `${chatVinkjeHTML(c)}${kanaal}${esc(c.lastBody || '')}`;
+    const v = chatVeegActies(c);
     return `
-    <button type="button" class="chat-item${ongelezen ? ' ongelezen' : ''}${c.wacht ? ' wacht' : ''}${c.id === _chatActive ? ' active' : ''}" data-cid="${esc(c.id)}">
-      ${chatAvatarHTML(c)}
-      <span class="ci-main">
-        <span class="ci-top"><span class="ci-name">${esc(c.name)}</span>${kanalen}<span class="ci-time">${esc(chatTijd(c.lastAt))}</span></span>
-        <span class="ci-bottom"><span class="ci-last">${chatVinkjeHTML(c)}${kanaal}${esc(c.lastBody || '')}</span>${ongelezen ? `<span class="chat-unread" aria-label="${c.unread} ongelezen">${c.unread}</span>` : (c.wacht ? '<span class="ci-wacht" title="De klant wacht op een antwoord">wacht</span>' : '')}</span>
-        ${c.orderTitle ? `<span class="ci-order">${icon('tag', 11)} ${esc(c.orderTitle)}</span>` : (c.nieuw ? '<span class="ci-order ci-nieuw">nieuw nummer — nog geen klant</span>' : '')}
-      </span>
-    </button>`;
+    <div class="chat-rij${c.vast ? ' vast' : ''}" data-cid="${esc(c.id)}">
+      <span class="ci-veeg ci-veeg-r" aria-hidden="true">${icon(v.rechts.icoon, 16)} ${v.rechts.label}</span><span class="ci-veeg ci-veeg-l" aria-hidden="true">${v.links.label} ${icon(v.links.icoon, 16)}</span>
+      <button type="button" class="chat-item${ongelezen ? ' ongelezen' : ''}${c.wacht ? ' wacht' : ''}${c.id === _chatActive ? ' active' : ''}" data-cid="${esc(c.id)}">
+        ${chatAvatarHTML(c)}
+        <span class="ci-main">
+          <span class="ci-top"><span class="ci-name">${esc(c.name)}</span>${kanalen}${c.vast ? `<span class="ci-vast" title="Vastgepind bovenaan">${icon('pin', 12)}</span>` : ''}<span class="ci-time">${esc(chatTijd(c.lastAt))}</span></span>
+          <span class="ci-bottom"><span class="ci-last">${laatste}</span>${ongelezen ? `<span class="chat-unread" aria-label="${c.unread} ongelezen">${c.unread}</span>` : (c.wacht ? '<span class="ci-wacht" title="De klant wacht op een antwoord">wacht</span>' : '')}</span>
+          ${c.orderTitle ? `<span class="ci-order">${icon('tag', 11)} ${esc(c.orderTitle)}</span>` : (c.nieuw ? '<span class="ci-order ci-nieuw">nieuw nummer — nog geen klant</span>' : '')}
+        </span>
+      </button>
+      <button type="button" class="ci-meer" data-cid="${esc(c.id)}" title="Meer (gelezen/ongelezen, vastpinnen, afgehandeld)" aria-label="Meer acties voor ${esc(c.name)}">${icon('list', 15)}</button>
+    </div>`;
   };
   const leeg = q ? `Geen gesprek gevonden voor "${esc(q)}".`
     : _chatFilter === 'ongelezen' ? 'Alles is gelezen.'
       : _chatFilter === 'wacht' ? 'Niemand wacht op een antwoord.'
-        : 'Nog geen gesprekken. Zodra een klant appt of mailt, verschijnt het gesprek hier.';
+        : _chatFilter === 'whatsapp' ? 'Nog geen gesprekken via WhatsApp.'
+          : _chatFilter === 'email' ? 'Nog geen gesprekken via e-mail.'
+            : 'Nog geen gesprekken. Zodra een klant appt of mailt, verschijnt het gesprek hier.';
   const listHtml = zichtbaar.length ? zichtbaar.map(rij).join('') : `<div class="chat-leeg muted small">${leeg}</div>`;
   const listEl = $('#chatList');
   if (listEl && listHtml !== _lastChatListHtml) {
@@ -828,8 +870,146 @@ function tekenChatLijst(list) {
     listEl.innerHTML = listHtml;
     listEl.scrollTop = scrollY;
     _lastChatListHtml = listHtml;
-    $$('.chat-item', listEl).forEach((b) => b.onclick = () => openChat(b.dataset.cid));
   }
+  bindChatLijst();
+}
+// Eén keer gebonden op de lijst zelf (die blijft staan; alleen de inhoud wordt hertekend):
+// tik = openen, ⋯-knop / rechts klikken / lang indrukken = menu, vegen = snelle actie.
+function bindChatLijst() {
+  const lijst = $('#chatList');
+  if (!lijst || lijst._gebonden) return; lijst._gebonden = true;
+  const cidVan = (el) => el && el.closest('[data-cid]')?.dataset.cid;
+  lijst.addEventListener('click', (e) => {
+    if (e.target.closest('[data-geveegd]')) { e.preventDefault(); e.stopPropagation(); return; }   // een veeg of lange druk is geen tik
+    const meer = e.target.closest('.ci-meer');
+    if (meer) { e.preventDefault(); const r = meer.getBoundingClientRect(); openChatMenu(meer.dataset.cid, r.left, r.bottom + 4); return; }
+    const item = e.target.closest('.chat-item');
+    if (item) openChat(item.dataset.cid);
+  });
+  // Laptop: rechts klikken op een gesprek opent hetzelfde menu.
+  lijst.addEventListener('contextmenu', (e) => {
+    const cid = cidVan(e.target); if (!cid) return;
+    e.preventDefault();
+    if (_chatMenuCid === cid) return;                // lang indrukken opende hem net al
+    openChatMenu(cid, e.clientX, e.clientY);
+  });
+  // Telefoon: vegen (links/rechts) en lang indrukken.
+  let rij = null, item = null, x0 = 0, y0 = 0, dx = 0, beslist = false, horiz = false, lang = null, langRij = null;
+  const stopLang = () => { if (lang) { clearTimeout(lang); lang = null; } };
+  const vrij = () => { window._dragging = false; window._dragSinds = 0; };
+  lijst.addEventListener('touchstart', (e) => {
+    stopLang();
+    const r = e.target.closest('.chat-rij'); if (!r || e.touches.length !== 1 || e.target.closest('.ci-meer')) { rij = null; return; }
+    const t = e.touches[0]; rij = r; item = r.querySelector('.chat-item'); x0 = t.clientX; y0 = t.clientY; dx = 0; beslist = false; horiz = false;
+    if (item) item.style.transition = '';
+    const cid = r.dataset.cid;
+    lang = setTimeout(() => {      // lang indrukken (zonder te bewegen) = menu
+      lang = null; if (!rij || beslist) return;
+      r.dataset.geveegd = '1'; langRij = r;      // blijft staan tot de vinger loslaat (anders opent het loslaten het gesprek)
+      rij = null; openChatMenu(cid, x0, y0);
+    }, 480);
+  }, { passive: true });
+  lijst.addEventListener('touchmove', (e) => {
+    if (!rij || !item) return;
+    const t = e.touches[0]; dx = t.clientX - x0; const dy = t.clientY - y0;
+    if (!beslist && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+      beslist = true; stopLang(); horiz = Math.abs(dx) > Math.abs(dy) * 1.3;
+      if (horiz) { window._dragging = true; window._dragSinds = Date.now(); rij.classList.add('veegt'); } else { rij = null; return; }
+    }
+    if (horiz) {
+      e.preventDefault();
+      const max = Math.min(160, rij.offsetWidth * 0.45); const d = Math.max(-max, Math.min(max, dx));
+      item.style.transform = `translateX(${d}px)`;
+      rij.classList.toggle('veeg-rechts', d > 0); rij.classList.toggle('veeg-links', d < 0); rij.classList.toggle('veeg-ver', Math.abs(dx) >= 80);
+    }
+  }, { passive: false });
+  const eind = (afbreken) => {
+    stopLang();
+    if (langRij) { const lr = langRij; langRij = null; setTimeout(() => { delete lr.dataset.geveegd; }, 450); }
+    const r = rij, it = item; rij = null; item = null; if (!r) return;
+    const klaar = () => { r.classList.remove('veegt', 'veeg-rechts', 'veeg-links', 'veeg-ver'); };
+    if (!horiz) return;
+    r.dataset.geveegd = '1'; setTimeout(() => { delete r.dataset.geveegd; }, 450);
+    if (it) { it.style.transition = 'transform .18s ease'; it.style.transform = ''; }
+    setTimeout(klaar, 190);
+    vrij();
+    if (afbreken || Math.abs(dx) < 80 || !r.isConnected) return;
+    const c = _chatList.find((x) => x.id === r.dataset.cid); if (!c) return;
+    const v = chatVeegActies(c);
+    chatActie(c.id, dx > 0 ? v.rechts.actie : v.links.actie);
+  };
+  lijst.addEventListener('touchend', () => eind(false));
+  lijst.addEventListener('touchcancel', () => eind(true));
+}
+// Menu bij een gesprek (los van de lijst, zodat een verversing van de lijst het niet wegveegt).
+let _chatMenuCid = null;
+function sluitChatMenu() {
+  _chatMenuCid = null;
+  const m = $('#chatMenu'); if (m) m.remove();
+}
+function openChatMenu(cid, x, y) {
+  sluitChatMenu();
+  const c = _chatList.find((k) => k.id === cid); if (!c) return;
+  const kantoor = state.me?.role !== 'monteur';
+  const isTel = cid.startsWith('tel:');
+  const punten = [
+    c.unread > 0 ? ['gelezen', 'check', 'Markeer als gelezen'] : ['ongelezen', 'message', 'Markeer als ongelezen'],
+    c.vast ? ['los', 'pin', 'Losmaken (niet meer bovenaan)'] : ['vast', 'pin', 'Vastpinnen bovenaan'],
+  ];
+  if (c.wacht && kantoor) punten.push(['afgehandeld', 'check', 'Afgehandeld (geen antwoord nodig)']);
+  if (c.orderId) punten.push(['opdracht', 'tag', 'Opdracht openen']);
+  if (!isTel) punten.push(['dossier', 'user', 'Klantdossier openen']);
+  if (c.phone) punten.push(['kopieer', 'copy', 'Telefoonnummer kopiëren']);
+  const m = document.createElement('div');
+  m.id = 'chatMenu'; m.className = 'chat-menu'; m.setAttribute('role', 'menu');
+  m.innerHTML = `<div class="chat-menu-kop">${esc(c.name)}</div>${punten.map(([a, ic, l]) => `<button type="button" role="menuitem" data-actie="${a}">${icon(ic, 15)} <span>${l}</span></button>`).join('')}`;
+  document.body.appendChild(m);
+  // Binnen het scherm houden.
+  const b = m.getBoundingClientRect();
+  const links = Math.max(8, Math.min(x, window.innerWidth - b.width - 8));
+  const boven = Math.max(8, Math.min(y, window.innerHeight - b.height - 8));
+  m.style.left = `${links}px`; m.style.top = `${boven}px`;
+  _chatMenuCid = cid;
+  m.addEventListener('click', (e) => {
+    const k = e.target.closest('[data-actie]'); if (!k) return;
+    const a = k.dataset.actie; sluitChatMenu();
+    if (a === 'opdracht') openOrderVers(c.orderId);
+    else if (a === 'dossier') openCustomerDossier(cid);
+    else if (a === 'kopieer') kopieerTelefoon(c.phone);
+    else chatActie(cid, a);
+  });
+  $('[data-actie]', m)?.focus();
+}
+// Menu dicht bij: ernaast klikken/tikken, Esc, scrollen of een ander scherm.
+document.addEventListener('pointerdown', (e) => { if (_chatMenuCid && !e.target.closest('#chatMenu')) sluitChatMenu(); }, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && _chatMenuCid) { e.stopPropagation(); sluitChatMenu(); } }, true);
+window.addEventListener('scroll', () => { if (_chatMenuCid) sluitChatMenu(); }, true);
+window.addEventListener('resize', () => { if (_chatMenuCid) sluitChatMenu(); });
+async function kopieerTelefoon(nummer) {
+  const n = String(nummer || '').trim(); if (!n) return;
+  const gelukt = await kopieerNaarKlembord(n);
+  toast(gelukt ? 'Telefoonnummer gekopieerd' : `Kopiëren lukte niet. Het nummer is ${n}`, !gelukt);
+}
+// Eén plek voor de acties op een gesprek (menu, vegen). Daarna de lijst opnieuw ophalen: de
+// server is de baas over de volgorde (vastgepind bovenaan) en de tellers.
+async function chatActie(cid, actie) {
+  const c = _chatList.find((x) => x.id === cid); if (!c) return;
+  const pad = `/api/chats/${encodeURIComponent(cid)}`;
+  try {
+    if (actie === 'gelezen') { await api(`${pad}/read`, 'POST'); c.unread = 0; c.handOngelezen = false; }
+    else if (actie === 'ongelezen') { await api(`${pad}/ongelezen`, 'POST', {}); c.unread = Math.max(1, c.unread || 0); c.handOngelezen = true; toast('Gemarkeerd als ongelezen'); }
+    else if (actie === 'vast' || actie === 'los') {
+      await api(`${pad}/vastpinnen`, 'POST', { vast: actie === 'vast' });
+      c.vast = actie === 'vast';
+      toast(c.vast ? 'Vastgepind — dit gesprek blijft bovenaan staan' : 'Losgemaakt');
+    } else if (actie === 'afgehandeld') {
+      await api(`${pad}/afgehandeld`, 'POST', {});
+      c.wacht = false; if (cid === _chatActive) $('#cpWacht')?.remove();
+      toastUndo('Afgehandeld — staat niet meer bij "Wacht op antwoord"', async () => { await api(`${pad}/afgehandeld`, 'POST', { terug: true }); await loadChats(true); });
+    } else return;
+    _lastChatListHtml = ''; tekenChatLijst(_chatList); zetChatBadges();
+    await loadChats(true);
+  } catch (err) { toast(err.message, true); }
 }
 // Statusbalk boven Berichten (punt 9): bridge, officiële route, wachtrij en de
 // pauzeknop — zichtbaar en bedienbaar voor wie de gevolgen draagt (ook de assistente).
@@ -1239,11 +1419,43 @@ async function vulOnbeantwoord(vooraf) {
   });
   const alles = $('#wachtAlles'); if (alles) alles.onclick = () => { window._wachtAlles = !window._wachtAlles; vulOnbeantwoord(); };
 }
+const isMobielChat = () => window.matchMedia('(max-width: 820px)').matches;
+// TERUG-KNOP VAN HET TOESTEL (2 dec 2026): op de telefoon sluit de terug-knop / de veeg vanaf
+// de rand het open gesprek (voorheen verliet je er de hele app mee). Er staat daarvoor precies
+// één eigen stap in de browsergeschiedenis zolang een gesprek open is.
+let _chatHistorie = false; let _negeerPop = 0;
+function chatHistoriePush() {
+  if (_chatHistorie || !isMobielChat()) return;
+  try { history.pushState({ ksChat: 1 }, ''); _chatHistorie = true; } catch { /* geen geschiedenis: dan werkt alleen de pijl */ }
+}
+function chatHistorieWeg() {
+  if (!_chatHistorie) return;
+  _chatHistorie = false; _negeerPop++;
+  try { history.back(); } catch { _negeerPop = Math.max(0, _negeerPop - 1); }
+  setTimeout(() => { _negeerPop = 0; }, 800);   // vangnet: een terug-stap die nooit aankomt mag de volgende niet opeten
+}
+try { if (history.state && history.state.ksChat) history.replaceState(null, ''); } catch { /* niets te herstellen */ }
+window.addEventListener('popstate', () => {
+  if (_negeerPop > 0) { _negeerPop--; return; }
+  if (!_chatHistorie) return;
+  // Staat er iets BOVEN het gesprek open (foto, venster, menu)? Dan sluit "terug" eerst dat,
+  // en blijft het gesprek open (de stap in de geschiedenis wordt meteen teruggezet).
+  const terugzetten = () => { try { history.pushState({ ksChat: 1 }, ''); } catch { _chatHistorie = false; } };
+  if ($('.lightbox')) { $('.lightbox .lb-close')?.click(); terugzetten(); return; }
+  if (_chatMenuCid || $('#cpSjabloonMenu')) { sluitChatMenu(); sluitChatSjablonen(); terugzetten(); return; }
+  if (!$('#modalRoot')?.hidden) { sluitDoorGebruiker(); terugzetten(); return; }
+  _chatHistorie = false;
+  if (_chatActive && state.view === 'chats') sluitChat({ vanHistorie: true });
+});
+
 async function openChat(cid) {
+  sluitChatMenu(); sluitChatSjablonen();
   _chatActive = cid;
   _lastChatMsgsHtml = '';
+  if (_chatZoekIn.cid !== cid) _chatZoekIn = { cid: null, q: '', i: -1 };
   $('#chatsLayout')?.classList.add('active-chat');
-  $$('.chat-item').forEach((b) => b.classList.toggle('active', b.dataset.cid === cid));
+  _lastChatListHtml = ''; tekenChatLijst(_chatList);
+  chatHistoriePush();
   // Ook tel:-gesprekken hebben nu een leesmarkering (15 aug); na het lezen de lijst
   // verversen zodat de groene teller meteen verdwijnt in plaats van bij de volgende pulse.
   // 28 sep 2026: alléén de lijst bijwerken (teller op 0 + menubadges), niet de hele
@@ -1251,41 +1463,233 @@ async function openChat(cid) {
   // tweede keer op naast renderChatPane hieronder.
   api(`/api/chats/${encodeURIComponent(cid)}/read`, 'POST').then(() => {
     const item = _chatList.find((c) => c.id === cid);
-    if (!item || !item.unread) return;
-    item.unread = 0;
-    tekenChatLijst(_chatList);
-    const ongelezen = _chatList.filter((c) => c.unread > 0).length;
-    for (const b of [$('#chatBadge'), $('#bnChatBadge')]) if (b) { b.textContent = ongelezen; b.hidden = ongelezen === 0; }
+    if (!item || !(item.unread || item.handOngelezen)) return;
+    item.unread = 0; item.handOngelezen = false;
+    _lastChatListHtml = ''; tekenChatLijst(_chatList);
+    zetChatBadges();
   }).catch(() => {});
   syncChatStatusBar();
   renderChatPane(true);
 }
-function sluitChat() {
+function sluitChat(opt = {}) {
+  sluitChatMenu(); sluitChatSjablonen();
+  if (!opt.vanHistorie) chatHistorieWeg();
   _chatActive = null;
   _lastChatMsgsHtml = '';
+  _chatHist = null;
   $('#chatsLayout')?.classList.remove('active-chat');
   const pane = $('#chatPane');
-  if (pane) { pane.innerHTML = '<div class="cp-empty muted">Kies links een gesprek</div>'; delete pane.dataset.chat; }
+  if (pane) { pane.innerHTML = '<div class="cp-empty muted">Kies links een gesprek</div>'; delete pane.dataset.chat; delete pane.dataset.tab; pane.style.transform = ''; pane.style.transition = ''; }
   syncChatStatusBar();
   loadChats();
 }
-async function renderChatPane(scrollDown) {
+
+// ---------- hulpjes voor het gesprek ----------
+let _chatHist = null;                              // { cid, h }: de laatst opgehaalde geschiedenis (snel wisselen van tabblad)
+const _chatLimiet = {};                            // per gesprek: hoeveel berichten er zijn opgehaald ("oudere berichten laden")
+let _chatZoekIn = { cid: null, q: '', i: -1 };     // zoeken BINNEN een gesprek (i = welke treffer; -1 = de nieuwste)
+const _chatBijlagen = {};                          // per gesprek: geüploade bestanden die met het volgende bericht meegaan
+let _chatUploadBezig = 0;
+const CHAT_TABS = ['whatsapp', 'email', 'alles'];
+const CHAT_STAP = 200; const CHAT_MAX = 2000;
+// Datumregel tussen de berichten: Vandaag / Gisteren / dinsdag 1 december (met jaar als dat afwijkt).
+function chatDagLabel(d) {
+  const nu = new Date();
+  const dagStart = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const verschil = Math.round((dagStart(nu) - dagStart(d)) / 86400000);
+  if (verschil === 0) return 'Vandaag';
+  if (verschil === 1) return 'Gisteren';
+  const opt = { weekday: 'long', day: 'numeric', month: 'long' };
+  if (d.getFullYear() !== nu.getFullYear()) opt.year = 'numeric';
+  const tekst = d.toLocaleDateString('nl-NL', opt);
+  return tekst.charAt(0).toUpperCase() + tekst.slice(1);
+}
+// Een foto in de browser omzetten naar JPEG (max. breedte) → Blob. Nodig omdat WhatsApp alleen
+// JPG/PNG tot 5 MB aanneemt; een foto van de telefoon is vaak groter of een ander formaat.
+function fotoNaarJpegBlob(bestand, maxBreed = 2000, kwaliteit = 0.85) {
+  return new Promise((klaar, fout) => {
+    const url = URL.createObjectURL(bestand); const img = new Image();
+    const mis = () => fout(new Error('Deze foto kan niet worden verwerkt. Kies een JPG of PNG (of maak een schermfoto van de foto).'));
+    img.onload = () => {
+      try {
+        const schaal = Math.min(1, maxBreed / (img.naturalWidth || 1));
+        const cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(img.naturalWidth * schaal)); cv.height = Math.max(1, Math.round(img.naturalHeight * schaal));
+        const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height); ctx.drawImage(img, 0, 0, cv.width, cv.height);
+        cv.toBlob((b) => (b ? klaar(b) : mis()), 'image/jpeg', kwaliteit);
+      } catch { mis(); } finally { URL.revokeObjectURL(url); }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); mis(); };
+    img.src = url;
+  });
+}
+// Standaardteksten (Instellingen → Opdrachten & bord → Snelle standaardantwoorden) met één tik in
+// het typveld. {naam} wordt de naam van de klant.
+function sluitChatSjablonen() { const m = $('#cpSjabloonMenu'); if (m) m.remove(); }
+function openChatSjablonen({ vervangSlash = false } = {}) {
+  sluitChatSjablonen();
+  const pane = $('#chatPane'); const veld = $('#cpText'); if (!pane || !veld) return;
+  const lijst = state.meta?.templates || [];
+  const info = _chatList.find((c) => c.id === _chatActive) || {};
+  const klantNaam = (!info.name || info.nieuw || /^onbekende klant$/i.test(info.name)) ? 'klant' : info.name;
+  const m = document.createElement('div');
+  m.id = 'cpSjabloonMenu'; m.className = 'cp-sjabloonmenu';
+  m.innerHTML = `
+    <div class="cp-sj-kop"><strong>Standaardteksten</strong><button type="button" class="cp-sj-sluit" title="Sluiten" aria-label="Sluiten">${icon('x', 16)}</button></div>
+    <div class="muted small cp-sj-uitleg">Tik op een tekst: hij komt in het typveld en je kunt hem nog aanpassen. Er gaat niets uit tot je op versturen tikt. Sneller: typ <strong>/</strong> in een leeg typveld.</div>
+    ${lijst.length > 5 ? '<input type="text" id="cpSjZoek" class="cp-sj-zoek" placeholder="Zoek een tekst" autocomplete="off">' : ''}
+    <div class="cp-sj-lijst">${lijst.length ? lijst.map((t, i) => `<button type="button" class="cp-sj-item" data-i="${i}"><strong>${esc(t.title || 'Tekst')}</strong><span>${esc(String(t.body || '').replace(/\s+/g, ' ').slice(0, 110))}</span></button>`).join('') : '<div class="muted small" style="padding:10px 2px">Er zijn nog geen standaardteksten.</div>'}</div>
+    <div class="muted small cp-sj-voet">${hasPerm('settings') ? '<a href="#" id="cpSjBeheer">Teksten toevoegen of aanpassen</a> · ' : ''}<strong>{naam}</strong> in een tekst wordt de naam van de klant.</div>`;
+  pane.appendChild(m);
+  $('.cp-sj-sluit', m).onclick = sluitChatSjablonen;
+  const beheer = $('#cpSjBeheer', m);
+  if (beheer) beheer.onclick = (e) => { e.preventDefault(); sluitChatSjablonen(); goView('settings'); };
+  const zoek = $('#cpSjZoek', m);
+  if (zoek) zoek.oninput = () => { const q = zoek.value.trim().toLowerCase(); $$('.cp-sj-item', m).forEach((b) => { const t = lijst[Number(b.dataset.i)] || {}; b.hidden = !!q && !`${t.title} ${t.body}`.toLowerCase().includes(q); }); };
+  $$('.cp-sj-item', m).forEach((b) => b.onclick = () => {
+    const t = lijst[Number(b.dataset.i)]; if (!t) return;
+    const tekst = String(t.body || '').replace(/\{naam\}/gi, klantNaam);
+    const nu = vervangSlash ? veld.value.replace(/^\s*\/\s*$/, '') : veld.value;
+    veld.value = nu.trim() ? `${nu.replace(/\s+$/, '')}\n\n${tekst}` : tekst;
+    veld.dispatchEvent(new Event('input', { bubbles: true }));
+    sluitChatSjablonen();
+    veld.focus(); veld.setSelectionRange(veld.value.length, veld.value.length);
+  });
+}
+document.addEventListener('pointerdown', (e) => { if ($('#cpSjabloonMenu') && !e.target.closest('#cpSjabloonMenu, #cpSjabloon')) sluitChatSjablonen(); }, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#cpSjabloonMenu')) { e.stopPropagation(); sluitChatSjablonen(); $('#cpText')?.focus(); } }, true);
+
+// Bijlagen die met het volgende bericht meegaan (foto of PDF).
+function tekenChatBijlagen() {
+  const el = $('#cpBijlagen'); if (!el) return;
+  const lijst = _chatBijlagen[_chatActive] || [];
+  el.hidden = !lijst.length && !_chatUploadBezig;
+  el.innerHTML = lijst.map((b, i) => `<span class="cp-bijl" title="${esc(b.filename || '')}">${/^image\//.test(b.mime || '') ? `<img src="${esc(b.url)}" alt="">` : icon('file', 18)}<span class="cp-bijl-naam">${esc((b.filename || 'bestand').slice(0, 26))}</span><button type="button" class="cp-bijl-weg" data-i="${i}" title="Niet meesturen" aria-label="Bijlage weghalen">${icon('x', 13)}</button></span>`).join('')
+    + (_chatUploadBezig ? '<span class="cp-bijl cp-bijl-bezig">Uploaden…</span>' : '');
+  $$('.cp-bijl-weg', el).forEach((k) => k.onclick = () => { const l = _chatBijlagen[_chatActive] || []; l.splice(Number(k.dataset.i), 1); tekenChatBijlagen(); });
+}
+async function chatKiesBestanden(bestanden) {
+  const cid = _chatActive; if (!cid) return;
+  const lijst = _chatBijlagen[cid] || (_chatBijlagen[cid] = []);
+  for (const f of [...bestanden]) {
+    if (lijst.length >= 3) { toast('Je kunt hooguit 3 bestanden per bericht meesturen.', true); break; }
+    const isFoto = /^image\//.test(f.type) || /\.(jpe?g|png|heic|heif|webp)$/i.test(f.name);
+    const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+    if (!isFoto && !isPdf) { toast(`"${f.name}" kan niet mee: alleen een foto of een PDF.`, true); continue; }
+    _chatUploadBezig++; tekenChatBijlagen();
+    try {
+      let blob = f; let mime = isPdf ? 'application/pdf' : f.type; let naam = f.name || (isPdf ? 'document.pdf' : 'foto.jpg');
+      if (isFoto) {
+        // Kleine JPG/PNG gaat ongewijzigd mee; al het andere wordt een JPEG die WhatsApp aanneemt.
+        const direct = /^image\/(jpeg|png)$/.test(f.type) && f.size <= 4.5 * 1024 * 1024;
+        if (!direct) { blob = await fotoNaarJpegBlob(f); mime = 'image/jpeg'; naam = naam.replace(/\.[a-z0-9]+$/i, '') + '.jpg'; }
+        if (blob.size > 5 * 1024 * 1024) { blob = await fotoNaarJpegBlob(f, 1400, 0.75); mime = 'image/jpeg'; }
+      } else if (f.size > 25 * 1024 * 1024) throw new Error('Deze PDF is te groot (maximaal 25 MB).');
+      const r = await fetch(`/api/chats/bijlage?filename=${encodeURIComponent(naam)}`, { method: 'POST', headers: { 'content-type': mime }, body: blob, credentials: 'same-origin' });
+      let j = null; try { j = await r.json(); } catch { /* geen json */ }
+      if (!r.ok || !j || !j.bijlage) throw new Error((j && j.error) || (r.status === 413 ? 'Dit bestand is te groot.' : 'Uploaden is niet gelukt. Probeer het opnieuw.'));
+      (_chatBijlagen[cid] || (_chatBijlagen[cid] = [])).push(j.bijlage);
+    } catch (err) { toast(err.message || 'Uploaden is niet gelukt.', true); }
+    finally { _chatUploadBezig = Math.max(0, _chatUploadBezig - 1); if (cid === _chatActive) tekenChatBijlagen(); }
+  }
+}
+// Van tabblad wisselen (klik of veeg). `richting` = van welke kant de nieuwe berichten binnenschuiven.
+function wisselChatTab(nieuw, richting = '') {
+  const pane = $('#chatPane'); if (!pane || !_chatActive || !CHAT_TABS.includes(nieuw)) return;
+  if (pane.dataset.tab === nieuw && pane.dataset.chat === _chatActive) return;
+  _chatTab[_chatActive] = nieuw;
+  delete pane.dataset.chat;   // helemaal opnieuw opbouwen: de verstuurbalk volgt het tabblad (getypte tekst blijft via het concept)
+  pane.dataset.inkomst = richting;
+  renderChatPane(true, { uitCache: true });
+}
+// VEGEN IN HET GESPREK (telefoon, 2 dec 2026): vanaf de linkerrand naar rechts = terug naar de
+// lijst (het gesprek schuift met je vinger mee); in het midden links/rechts = ander tabblad
+// (WhatsApp ↔ E-mail ↔ Alles). Omhoog/omlaag blijft gewoon scrollen.
+function bindChatVeeg() {
+  const pane = $('#chatPane'); const layout = $('#chatsLayout');
+  if (!pane || !layout || pane._veeg) return; pane._veeg = true;
+  let modus = '', x0 = 0, y0 = 0, dx = 0, t0 = 0, beslist = false, msgs = null;
+  const buur = (stap) => { const i = CHAT_TABS.indexOf(pane.dataset.tab); return i < 0 ? null : (CHAT_TABS[i + stap] || null); };
+  const vrij = () => { window._dragging = false; window._dragSinds = 0; };
+  pane.addEventListener('touchstart', (e) => {
+    modus = '';
+    if (!_chatActive || e.touches.length !== 1 || !isMobielChat() || pane.dataset.chat !== _chatActive) return;
+    const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY; dx = 0; t0 = Date.now(); beslist = false;
+    if (x0 <= 28) { modus = 'terug?'; return; }
+    if (e.target.closest('#cpMsgs') && !e.target.closest('video, audio, input, textarea, .att-video, .att-audio') && !_chatActive.startsWith('tel:')) modus = 'tab?';
+  }, { passive: true });
+  pane.addEventListener('touchmove', (e) => {
+    if (!modus) return;
+    const t = e.touches[0]; dx = t.clientX - x0; const dy = t.clientY - y0;
+    if (!beslist) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      beslist = true;
+      const horiz = Math.abs(dx) > Math.abs(dy) * 1.5;
+      if (modus === 'terug?') modus = horiz && dx > 0 ? 'terug' : '';
+      else modus = horiz ? 'tab' : '';
+      if (!modus) return;
+      window._dragging = true; window._dragSinds = Date.now();
+      if (modus === 'terug') { layout.style.minHeight = `${pane.offsetHeight}px`; layout.classList.add('veegt'); pane.style.transition = ''; }
+      else { msgs = $('#cpMsgs'); if (msgs) msgs.style.transition = ''; }
+    }
+    e.preventDefault();
+    if (modus === 'terug') pane.style.transform = `translateX(${Math.max(0, dx)}px)`;
+    else if (modus === 'tab' && msgs) {
+      const kan = !!buur(dx < 0 ? 1 : -1);
+      const d = kan ? dx : dx * 0.2;           // geen tabblad in die richting: voelbaar "tegen de rand"
+      msgs.style.transform = `translateX(${d}px)`; msgs.style.opacity = String(Math.max(0.35, 1 - Math.abs(d) / 420));
+    }
+  }, { passive: false });
+  const eind = (afbreken) => {
+    const m = modus; modus = '';
+    if (m !== 'terug' && m !== 'tab') return;
+    vrij();
+    if (m === 'terug') {
+      const snel = dx / Math.max(1, Date.now() - t0) > 0.5;
+      const door = !afbreken && (dx > pane.offsetWidth * 0.33 || (snel && dx > 50));
+      pane.style.transition = 'transform .2s ease';
+      pane.style.transform = door ? 'translateX(100%)' : '';
+      setTimeout(() => {
+        pane.style.transition = ''; if (door) pane.style.transform = '';
+        layout.classList.remove('veegt'); layout.style.minHeight = '';
+        if (door && _chatActive) sluitChat();
+      }, 210);
+      return;
+    }
+    const el = msgs; msgs = null; if (!el) return;
+    const naar = !afbreken && Math.abs(dx) > 70 ? buur(dx < 0 ? 1 : -1) : null;
+    el.style.transition = 'transform .14s ease, opacity .14s ease';
+    if (!naar) { el.style.transform = ''; el.style.opacity = ''; return; }
+    el.style.transform = `translateX(${dx < 0 ? -100 : 100}%)`; el.style.opacity = '0';
+    setTimeout(() => wisselChatTab(naar, dx < 0 ? 'rechts' : 'links'), 130);
+  };
+  pane.addEventListener('touchend', () => eind(false));
+  pane.addEventListener('touchcancel', () => eind(true));
+}
+
+async function renderChatPane(scrollDown, opt = {}) {
   const pane = $('#chatPane');
   if (!pane || !_chatActive) return;
   const doel = _chatActive; // vasthouden: klikt de gebruiker tijdens de fetch een ander gesprek aan, dan gooien we dit antwoord weg
+  const isTelChat = doel.startsWith('tel:');
+  const limiet = _chatLimiet[doel] || CHAT_STAP;
   let h;
-  // Onbekend nummer (nog geen klantrecord) heeft zijn eigen gesprek-route.
-  const histUrl = _chatActive.startsWith('tel:')
-    ? `/api/chats/nummer/${encodeURIComponent(_chatActive.slice(4))}`
-    : `/api/customers/${_chatActive}/history?limit=200`;
-  try { h = await api(histUrl); } catch { return; }
-  if (doel !== _chatActive) return; // verouderd antwoord — inmiddels ander gesprek open
+  if (opt.uitCache && _chatHist && _chatHist.cid === doel) h = _chatHist.h;
+  else {
+    // Onbekend nummer (nog geen klantrecord) heeft zijn eigen gesprek-route.
+    const histUrl = isTelChat
+      ? `/api/chats/nummer/${encodeURIComponent(doel.slice(4))}?limit=${limiet}`
+      : `/api/customers/${doel}/history?limit=${limiet}`;
+    try { h = await api(histUrl); } catch { return; }
+    if (doel !== _chatActive) return; // verouderd antwoord — inmiddels ander gesprek open
+    _chatHist = { cid: doel, h };
+  }
   const info = _chatList.find((c) => c.id === _chatActive) || {};
   const alleMsgs = (h.items || []).filter((t) => t.channel !== 'systeem');
+  const meerOuder = h.meer != null ? !!h.meer : (Number(h.total) || 0) > (h.items || []).length;
   const isMail = (t) => t.channel === 'email';
-  const heeftTel = String(info.phone || h.customer?.phone || '').replace(/\D/g, '').length >= 6;
+  const telefoon = info.phone || h.customer?.phone || '';
+  const heeftTel = String(telefoon).replace(/\D/g, '').length >= 6;
   const heeftMail = /@/.test(String(info.email || h.customer?.email || ''));
-  const isTelChat = _chatActive.startsWith('tel:');
   const laatsteIn = [...alleMsgs].reverse().find((t) => !t.outgoing);
   const aantalWa = alleMsgs.filter((t) => !isMail(t)).length;
   const aantalMail = alleMsgs.filter(isMail).length;
@@ -1294,7 +1698,7 @@ async function renderChatPane(scrollDown) {
   // Staat dit gesprek al open, dan blijft de tab staan (ook als er intussen een bericht via het
   // andere kanaal binnenkomt) — anders zou de verstuurbalk niet meer bij de tab passen.
   let tab = isTelChat ? 'whatsapp' : (pane.dataset.chat === _chatActive && pane.dataset.tab) || _chatTab[_chatActive];
-  if (!['whatsapp', 'email', 'alles'].includes(tab)) {
+  if (!CHAT_TABS.includes(tab)) {
     tab = laatsteIn ? (isMail(laatsteIn) ? 'email' : 'whatsapp')
       : aantalMail && !aantalWa ? 'email'
       : aantalWa ? 'whatsapp'
@@ -1305,7 +1709,7 @@ async function renderChatPane(scrollDown) {
     ['whatsapp', icon('whatsapp', 13), 'WhatsApp', aantalWa],
     ['email', icon('mail', 13), 'E-mail', aantalMail],
     ['alles', '', 'Alles', alleMsgs.length],
-  ].map(([k, ic, naam, n]) => `<button type="button" role="tab" class="cp-tab cp-tab-${k}${tab === k ? ' aan' : ''}" data-cptab="${k}" aria-selected="${tab === k}">${ic}<span>${naam}</span><span class="cp-tab-n">${n}</span></button>`).join('')}</div>`;
+  ].map(([k, ic, naam, n]) => `<button type="button" role="tab" class="cp-tab cp-tab-${k}${tab === k ? ' aan' : ''}" data-cptab="${k}" aria-selected="${tab === k}">${ic}<span>${naam}</span><span class="cp-tab-n">${n}${meerOuder ? '+' : ''}</span></button>`).join('')}</div>`;
   // WhatsApp-stijl: tijd + bezorgvinkjes ÍN de bubbel (rechtsonder), net als in de app.
   const tikjes = (t) => {
     if (!t.outgoing) return '';
@@ -1315,42 +1719,71 @@ async function renderChatPane(scrollDown) {
     if (t.waStatus === 'sent') return '<span class="wa-tick" title="Verstuurd">✓</span>';
     return '';
   };
-  // Mislukt? De reden hoort ZICHTBAAR onder de bubbel — niet alleen in een
-  // hover-tekst die op de telefoon niet bestaat.
-  const foutregel = (t) => (t.outgoing && t.waStatus === 'failed' && t.waResult)
-    ? `<div class="chat-meta wa-foutregel">${esc(String(t.waResult).slice(0, 160))}</div>` : '';
-  const klok = (at) => { const d = new Date(at || 0); return isNaN(d) ? '' : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
-  const msgsHtml = msgs.length ? msgs.map((t) => {
-    const q = splitQuoted(t.body || '');
-    const uit = !!t.outgoing;
-    // Kaart-label alleen als het bericht bij een kaart hoort — klein, boven de bubbel.
-    const label = t.orderTitle ? `<div class="chat-meta"><a href="#" class="cp-orderlink" data-oid="${esc(t.orderId)}">${icon('tag', 11)} ${esc(t.orderTitle.slice(0, 44))}</a></div>` : '';
-    // E-mail ziet er anders uit dan een appje: kopregel met envelop + onderwerp in de bubbel.
-    const mailKop = isMail(t) ? `<div class="mail-kop">${icon('mail', 12)} <strong>E-mail</strong>${t.subject ? ` · ${esc(String(t.subject).slice(0, 90))}` : ''}</div>` : '';
-    const kanaal = (tab === 'alles' && !isMail(t)) ? `<div class="chat-meta wa-label" ${uit ? 'style="justify-content:flex-end"' : ''}>${icon('whatsapp', 11)} WhatsApp</div>` : '';
-    // Leeg bericht zonder bijlage (15 sep 2026): een oud emoji-duimpje (reactie) of
-    // een sticker kwam binnen zonder tekst → wit vakje. Nieuwe reacties krijgen op de
-    // server tekst; voor de oude staat hier tenminste een uitleg.
-    const inhoud = q.text || (t.attachments && t.attachments.length ? '' : '<span class="muted">(bericht zonder tekst, bv. een emoji-reactie of sticker — kijk op de telefoon)</span>');
-    const bubble = `<div class="chat-bubble" title="${esc((t.sender || '') + (t.waResult ? ' — ' + t.waResult : ''))}">${mailKop}${q.text ? esc(q.text) : inhoud}${q.quoted ? `<button type="button" class="quote-toggle">${icon('message', 11)} toon eerdere berichten</button><div class="quoted-block" hidden>${esc(q.quoted)}</div>` : ''}${t.attachments && t.attachments.length ? `<div class="attach-grid" style="margin-top:8px">${attachmentsHTML(t.attachments)}</div>` : ''}<span class="wa-meta">${klok(t.at)} ${tikjes(t)}</span></div>`;
-    return `<div class="chat-msg ${uit ? 'out' : 'in'}${isMail(t) ? ' mail' : ' wa'}">${label}${kanaal}${bubble}${foutregel(t)}</div>`;
-  }).join('') : `<div class="muted small cp-leeg" style="padding:14px">${tab === 'whatsapp' ? `Nog geen WhatsApp-berichten met deze klant.${aantalMail ? ' Het gesprek loopt via e-mail — zie het tabblad E-mail.' : ''}` : tab === 'email' ? `Nog geen e-mails met deze klant.${aantalWa ? ' Het gesprek loopt via WhatsApp — zie het tabblad WhatsApp.' : ''}` : 'Nog geen berichten met deze klant.'}</div>`;
-  // Tabbladen staan los van de berichten, zodat de tellers live meelopen zonder de verstuurbalk te raken.
-  const bindTabs = () => {
-    $$('#cpTabs [data-cptab]').forEach((b) => b.onclick = () => {
-      if (b.dataset.cptab === tab) return;
-      _chatTab[doel] = b.dataset.cptab;
-      delete pane.dataset.chat;   // helemaal opnieuw opbouwen: de verstuurbalk volgt de tab (getypte tekst blijft via het concept)
-      renderChatPane(true);
-    });
+  // Mislukt? De reden hoort ZICHTBAAR onder de bubbel — niet alleen in een hover-tekst die op
+  // de telefoon niet bestaat. Kan het veilig opnieuw (dat bepaalt de server), dan staat er een knop bij.
+  const foutregel = (t) => {
+    if (!(t.outgoing && t.waStatus === 'failed')) return '';
+    const knop = t.opnieuwKan && t.outboxId && state.me?.role !== 'monteur' ? `<button type="button" class="wa-opnieuw" data-ob="${esc(t.outboxId)}">${icon('refresh', 12)} Opnieuw proberen</button>` : '';
+    return (t.waResult || knop) ? `<div class="chat-meta wa-foutregel">${esc(String(t.waResult || 'Niet verstuurd').slice(0, 160))}${knop}</div>` : '';
   };
-
-  const bindMsgs = () => {
-    const boxEl = $('#cpMsgs');
-    if (!boxEl) return;
-    $$('.cp-orderlink', boxEl).forEach((a) => a.onclick = (e) => { e.preventDefault(); openOrderVers(a.dataset.oid); });
-    // (quote-toggle: de document-brede handler onderaan dekt dit al — een tweede binding
-    // klapte het citaat twee keer om en het bleef dus dicht; audit 16 sep)
+  const klok = (at) => { const d = new Date(at || 0); return isNaN(d) ? '' : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  // Wie van ons stuurde dit? (server: door = { naam, automatisch })
+  const doorWie = (t) => {
+    if (!t.outgoing || !t.door) return '';
+    const naam = t.door.automatisch ? 'automatisch' : String(t.door.naam || '').trim();
+    return naam ? `<span class="wa-door" title="${t.door.automatisch ? 'Automatisch bericht van het CRM' : `Verstuurd door ${esc(naam)}`}">${esc(naam.slice(0, 22))} ·</span> ` : '';
+  };
+  // Hoort het gesprek bij meer dan één opdracht? Dan een regel op de plek waar het naar een
+  // andere opdracht overgaat (in plaats van de titel boven élk bericht).
+  const opdrachtenInBeeld = new Set(msgs.filter((t) => t.orderId).map((t) => t.orderId));
+  const zq = (_chatZoekIn.cid === doel ? _chatZoekIn.q : '').trim().toLowerCase();
+  const bouw = (zNu) => {
+    let zTel = 0;
+    const markeer = (tekst) => {
+      if (!zq) return esc(tekst);
+      const laag = tekst.toLowerCase(); let uit = ''; let p = 0;
+      for (;;) {
+        const i = laag.indexOf(zq, p); if (i < 0) break;
+        uit += `${esc(tekst.slice(p, i))}<mark class="cz${zTel === zNu ? ' nu' : ''}" data-zi="${zTel}">${esc(tekst.slice(i, i + zq.length))}</mark>`;
+        zTel++; p = i + zq.length;
+      }
+      return uit + esc(tekst.slice(p));
+    };
+    let vorigeDag = ''; let vorigeOpdracht = null;
+    const rijen = msgs.map((t) => {
+      const q = splitQuoted(t.body || '');
+      const uit = !!t.outgoing;
+      let voor = '';
+      const d = new Date(t.at || 0);
+      if (!isNaN(d)) { const dag = d.toDateString(); if (dag !== vorigeDag) { vorigeDag = dag; voor += `<div class="cp-dag"><span>${esc(chatDagLabel(d))}</span></div>`; } }
+      if (opdrachtenInBeeld.size > 1 && t.orderId && t.orderId !== vorigeOpdracht) {
+        vorigeOpdracht = t.orderId;
+        voor += `<div class="cp-opdracht-sep"><a href="#" class="cp-orderlink" data-oid="${esc(t.orderId)}" title="Open deze opdracht">${icon('tag', 11)} Opdracht: ${esc(String(t.orderTitle || 'zonder titel').slice(0, 60))}</a></div>`;
+      }
+      // E-mail ziet er anders uit dan een appje: kopregel met envelop + onderwerp in de bubbel.
+      const mailKop = isMail(t) ? `<div class="mail-kop">${icon('mail', 12)} <strong>E-mail</strong>${t.subject ? ` · ${esc(String(t.subject).slice(0, 90))}` : ''}</div>` : '';
+      const kanaal = (tab === 'alles' && !isMail(t)) ? `<div class="chat-meta wa-label" ${uit ? 'style="justify-content:flex-end"' : ''}>${icon('whatsapp', 11)} WhatsApp</div>` : '';
+      // Leeg bericht zonder bijlage (15 sep 2026): een oud emoji-duimpje (reactie) of
+      // een sticker kwam binnen zonder tekst → wit vakje. Nieuwe reacties krijgen op de
+      // server tekst; voor de oude staat hier tenminste een uitleg.
+      const inhoud = q.text ? markeer(q.text) : (t.attachments && t.attachments.length ? '' : '<span class="muted">(bericht zonder tekst, bv. een emoji-reactie of sticker — kijk op de telefoon)</span>');
+      const bubble = `<div class="chat-bubble" title="${esc((t.sender || '') + (t.waResult ? ' — ' + t.waResult : ''))}">${mailKop}${inhoud}${q.quoted ? `<button type="button" class="quote-toggle">${icon('message', 11)} toon eerdere berichten</button><div class="quoted-block" hidden>${esc(q.quoted)}</div>` : ''}${t.attachments && t.attachments.length ? `<div class="attach-grid" style="margin-top:8px">${attachmentsHTML(t.attachments)}</div>` : ''}<span class="wa-meta">${doorWie(t)}${klok(t.at)} ${tikjes(t)}</span></div>`;
+      return `${voor}<div class="chat-msg ${uit ? 'out' : 'in'}${isMail(t) ? ' mail' : ' wa'}">${kanaal}${bubble}${foutregel(t)}</div>`;
+    }).join('');
+    return { html: rijen, treffers: zTel };
+  };
+  let gebouwd = bouw(_chatZoekIn.i);
+  if (zq) {
+    // Welke treffer is "de huidige"? Standaard de nieuwste; nooit buiten het aantal.
+    const n = gebouwd.treffers; const gewenst = n ? (_chatZoekIn.i < 0 || _chatZoekIn.i >= n ? n - 1 : _chatZoekIn.i) : -1;
+    if (gewenst !== _chatZoekIn.i) { _chatZoekIn.i = gewenst; gebouwd = bouw(gewenst); }
+  }
+  const leegTekst = zq ? '' : (tab === 'whatsapp' ? `Nog geen WhatsApp-berichten met deze klant.${aantalMail ? ' Het gesprek loopt via e-mail — zie het tabblad E-mail.' : ''}` : tab === 'email' ? `Nog geen e-mails met deze klant.${aantalWa ? ' Het gesprek loopt via WhatsApp — zie het tabblad WhatsApp.' : ''}` : 'Nog geen berichten met deze klant.');
+  const ouderKnop = meerOuder && limiet < CHAT_MAX ? `<div class="cp-ouder-rij"><button type="button" class="cp-ouder" id="cpOuder">Oudere berichten laden</button></div>` : '';
+  const msgsHtml = ouderKnop + (msgs.length ? gebouwd.html : `<div class="muted small cp-leeg" style="padding:14px">${leegTekst}</div>`);
+  const zetZoekTeller = (naarTreffer) => {
+    const tel = $('#cpZoekTel'); if (tel) tel.textContent = zq ? (gebouwd.treffers ? `${_chatZoekIn.i + 1} van ${gebouwd.treffers}` : 'niets gevonden') : '';
+    if (naarTreffer && zq) $('#cpMsgs mark.cz.nu')?.scrollIntoView({ block: 'center' });
   };
 
   // ZELFDE gesprek al open? Dan alleen de BERICHTEN bijwerken — de kop en de
@@ -1359,18 +1792,18 @@ async function renderChatPane(scrollDown) {
   if (pane.dataset.chat === _chatActive) {
     const tabsEl = $('#cpTabs');
     if (tabsEl && tabsHtml && tabsEl.outerHTML !== tabsHtml) { tabsEl.outerHTML = tabsHtml; bindTabs(); }
+    const box = $('#cpMsgs');
     if (msgsHtml !== _lastChatMsgsHtml) {
-      const box = $('#cpMsgs');
       const stondOnderaan = !box || (box.scrollHeight - box.scrollTop - box.clientHeight < 80);
+      const vanOnder = box ? box.scrollHeight - box.scrollTop : 0;
       if (box) box.innerHTML = msgsHtml;
       _lastChatMsgsHtml = msgsHtml;
-      bindMsgs();
-      const nieuw = $('#cpMsgs');
-      if (nieuw && (scrollDown || stondOnderaan)) nieuw.scrollTop = nieuw.scrollHeight;
-    } else if (scrollDown) {
-      const box = $('#cpMsgs');
-      if (box) box.scrollTop = box.scrollHeight;
-    }
+      if (box) {
+        if (opt.ankerOnder) box.scrollTop = box.scrollHeight - vanOnder;           // oudere berichten erbij: je blijft staan waar je las
+        else if (scrollDown || (stondOnderaan && !opt.naarTreffer)) box.scrollTop = box.scrollHeight;
+      }
+    } else if (scrollDown && box) box.scrollTop = box.scrollHeight;
+    zetZoekTeller(opt.naarTreffer);
     return;
   }
 
@@ -1387,44 +1820,112 @@ async function renderChatPane(scrollDown) {
   // Monteur leest mee maar typt niet zelf — versturen gaat via de kaart-knoppen.
   const magTypen = state.me?.role !== 'monteur';
   const kanSturen = magTypen && (isTelChat || !!kanaal);
-  const initiaal = String(info.name || h.customer?.name || '?').trim().charAt(0).toUpperCase() || '?';
+  const naam = info.name || h.customer?.name || 'Klant';
   const kanaalKnopHtml = (!isTelChat && tab === 'alles' && heeftTel && heeftMail)
     ? `<button type="button" class="cp-kanaal" id="cpKanaal" title="Wissel tussen WhatsApp en e-mail"></button>`
-    : kanaal === 'email' ? `<span class="cp-kanaal vast mail" title="Je antwoord gaat per e-mail${info.email ? ` naar ${esc(info.email)}` : ''}">${icon('mail', 12)} e-mail</span>`
-    : kanSturen ? `<span class="cp-kanaal vast" title="Je antwoord gaat via de officiële WhatsApp">${icon('whatsapp', 12)} WhatsApp</span>` : '';
+    : kanaal === 'email' ? `<span class="cp-kanaal vast mail" title="Je antwoord gaat per e-mail${info.email ? ` naar ${esc(info.email)}` : ''}">${icon('mail', 12)}<span class="cp-kn-tekst"> e-mail</span></span>`
+    : kanSturen ? `<span class="cp-kanaal vast" title="Je antwoord gaat via de officiële WhatsApp">${icon('whatsapp', 12)}<span class="cp-kn-tekst"> WhatsApp</span></span>` : '';
   const geenKanaalTekst = !magTypen
     ? 'Meelezen — versturen gaat via de knoppen op de opdracht (Onderweg, Factuur/Offerte, Review).'
     : tab === 'whatsapp' ? 'Geen telefoonnummer bekend — vul dat eerst in bij de klantgegevens, of antwoord in het tabblad E-mail.'
     : tab === 'email' ? 'Geen e-mailadres bekend — vul dat eerst in bij de klantgegevens, of antwoord in het tabblad WhatsApp.'
     : 'Deze klant heeft geen telefoonnummer of e-mailadres — vul dat eerst in bij de klantgegevens.';
+  // DE OPDRACHT VAN DIT GESPREK: altijd één duidelijke knop in de kop (wens eigenaar 2 dec). De
+  // lopende opdracht van de klant, anders de opdracht van het laatste bericht.
+  const laatsteMetOpdracht = [...alleMsgs].reverse().find((t) => t.orderId);
+  const opdrachtId = info.orderId || laatsteMetOpdracht?.orderId || '';
+  const opdrachtTitel = info.orderId ? (info.orderTitle || '') : (laatsteMetOpdracht?.orderTitle || '');
+  const zoekOpen = _chatZoekIn.cid === doel;
   pane.innerHTML = `
     <div class="cp-head">
       <button type="button" class="btn btn-sm cp-back" id="cpBack" title="Terug naar de lijst">←</button>
-      ${chatAvatarHTML({ ...info, name: info.name || h.customer?.name || initiaal })}
-      <div class="cp-who"><strong>${esc(info.name || h.customer?.name || 'Klant')}</strong>${info.phone ? `<span class="muted small"> · ${esc(info.phone)}</span>` : ''}</div>
-      ${info.orderId ? `<button type="button" class="btn btn-sm" id="cpCard">${icon('tag', 12)} Opdracht</button>` : ''}
+      ${chatAvatarHTML({ ...info, name: naam })}
+      <div class="cp-who">${isTelChat ? `<strong class="cp-naam-vast">${esc(naam)}</strong>` : `<button type="button" class="cp-naam" id="cpNaam" title="Open het klantdossier">${esc(naam)}</button>`}${telefoon ? `<button type="button" class="cp-tel" id="cpTel" title="Tik om het telefoonnummer te kopiëren">${esc(telefoon)}</button>` : ''}</div>
+      <button type="button" class="cp-ikoon${zoekOpen ? ' aan' : ''}" id="cpZoekKnop" title="Zoek in dit gesprek" aria-label="Zoek in dit gesprek">${icon('search', 16)}</button>
+      ${opdrachtId ? `<button type="button" class="btn btn-sm cp-opdracht" id="cpCard" title="Open de opdracht${opdrachtTitel ? `: ${esc(opdrachtTitel)}` : ''}">${icon('tag', 13)} <span class="cp-op-woord">Opdracht</span>${opdrachtTitel ? `<span class="cp-op-titel">: ${esc(opdrachtTitel.slice(0, 34))}</span>` : ''}</button>` : ''}
     </div>
     ${tabsHtml}
+    <div class="cp-zoekbalk" id="cpZoekBalk" ${zoekOpen ? '' : 'hidden'}>${icon('search', 14)}<input type="text" id="cpZoekIn" placeholder="Zoek in dit gesprek" autocomplete="off" value="${esc(zoekOpen ? _chatZoekIn.q : '')}"><span class="cp-zoek-tel muted small" id="cpZoekTel"></span><button type="button" class="cp-ikoon" id="cpZoekVorige" title="Vorige (ouder)" aria-label="Vorige treffer">${icon('chevron-left', 16)}</button><button type="button" class="cp-ikoon" id="cpZoekVolgende" title="Volgende (nieuwer)" aria-label="Volgende treffer">${icon('chevron-right', 16)}</button><button type="button" class="cp-ikoon" id="cpZoekSluit" title="Zoeken sluiten" aria-label="Zoeken sluiten">${icon('x', 16)}</button></div>
     ${info.wacht && magTypen ? `<div class="cp-wacht" id="cpWacht"><span>${icon('clock', 13)} De klant wacht op een antwoord</span><button type="button" class="btn btn-sm" id="cpAfgehandeld" title="Geen antwoord nodig — haal hem uit &quot;Wacht op antwoord&quot;">✓ Afgehandeld</button></div>` : ''}
     <div class="cp-msgs cp-msgs-${tab}" id="cpMsgs">${msgsHtml}</div>
+    ${kanSturen ? '<div class="cp-bijlagen" id="cpBijlagen" hidden></div>' : ''}
     <div class="cp-send">
       ${kanSturen
-        ? `${kanaalKnopHtml}<textarea id="cpText" rows="1"></textarea><button class="btn cp-sendbtn" id="cpSend" title="Versturen">${icon('reply', 16)}</button>`
+        ? `${kanaalKnopHtml}<button type="button" class="cp-ikoon" id="cpClip" title="Foto of PDF meesturen" aria-label="Foto of PDF meesturen">${icon('paperclip', 18)}</button><input type="file" id="cpFile" accept="image/*,application/pdf" multiple hidden><button type="button" class="cp-ikoon" id="cpSjabloon" title="Standaardtekst invoegen" aria-label="Standaardtekst invoegen">${icon('bolt', 18)}</button><textarea id="cpText" rows="1"></textarea><button class="btn cp-sendbtn" id="cpSend" title="Versturen">${icon('reply', 16)}</button>`
         : `<div class="muted small">${geenKanaalTekst}</div>`}
     </div>`;
   pane.dataset.chat = _chatActive;
   pane.dataset.tab = tab;
   _lastChatMsgsHtml = msgsHtml;
-  bindMsgs();
+  function bindTabs() {
+    $$('#cpTabs [data-cptab]').forEach((b) => b.onclick = () => {
+      const huidig = pane.dataset.tab; if (b.dataset.cptab === huidig) return;
+      wisselChatTab(b.dataset.cptab, CHAT_TABS.indexOf(b.dataset.cptab) > CHAT_TABS.indexOf(huidig) ? 'rechts' : 'links');
+    });
+  }
   bindTabs();
+  const box = $('#cpMsgs');
+  // Binnenschuiven na een wissel van tabblad.
+  if (box && pane.dataset.inkomst) { box.classList.add(pane.dataset.inkomst === 'links' ? 'kom-links' : 'kom-rechts'); }
+  delete pane.dataset.inkomst;
+  if (box) {
+    // Eén luisteraar voor alles in de berichten (de inhoud wordt bij elke verversing vervangen).
+    box.addEventListener('click', (e) => {
+      const link = e.target.closest('.cp-orderlink');
+      if (link) { e.preventDefault(); openOrderVers(link.dataset.oid); return; }
+      const ouder = e.target.closest('#cpOuder');
+      if (ouder) { laadOuder(); return; }
+      const opn = e.target.closest('.wa-opnieuw');
+      if (opn) {
+        eenKeer(opn, async () => {
+          try { await api(`/api/chats/outbox/${encodeURIComponent(opn.dataset.ob)}/opnieuw`, 'POST', {}); toast('Het bericht staat opnieuw klaar om te versturen'); await renderChatPane(true); }
+          catch (err) { toast(err.message, true); }
+        });
+      }
+    });
+    // Helemaal naar boven gescrold? Dan vanzelf de oudere berichten erbij.
+    box.addEventListener('scroll', () => { if (box.scrollTop < 30 && $('#cpOuder') && !box.dataset.laadt) laadOuder(); }, { passive: true });
+    box.scrollTop = box.scrollHeight;
+  }
+  let ouderBezig = false;
+  async function laadOuder() {
+    if (ouderBezig || doel !== _chatActive) return;
+    ouderBezig = true; if (box) box.dataset.laadt = '1';
+    const k = $('#cpOuder'); if (k) { k.disabled = true; k.textContent = 'Laden…'; }
+    _chatLimiet[doel] = Math.min(CHAT_MAX, (_chatLimiet[doel] || CHAT_STAP) + CHAT_STAP);
+    try { await renderChatPane(false, { ankerOnder: true }); } finally { ouderBezig = false; if (box) delete box.dataset.laadt; }
+  }
   // Concept per gesprek (24 nov 2026): wie halverwege een antwoord naar een ander gesprek
   // of terug naar de lijst ging, was zijn tekst kwijt. Nu staat hij er weer als je terugkomt.
-  { const tv = $('#cpText'); const cid = _chatActive; if (tv) { if (_chatConcept[cid] && !tv.value) tv.value = _chatConcept[cid]; tv.addEventListener('input', () => { if (tv.value.trim()) _chatConcept[cid] = tv.value; else delete _chatConcept[cid]; bewaarChatConcept(); }); } }
-  const nieuw = $('#cpMsgs');
-  if (nieuw) nieuw.scrollTop = nieuw.scrollHeight;
-  $('#cpBack')?.addEventListener('click', sluitChat);
+  { const tv = $('#cpText'); const cid = _chatActive; if (tv) { if (_chatConcept[cid] && !tv.value) tv.value = _chatConcept[cid]; tv.addEventListener('input', () => { if (tv.value.trim()) _chatConcept[cid] = tv.value; else delete _chatConcept[cid]; bewaarChatConcept(); if (/^\s*\/\s*$/.test(tv.value) && !$('#cpSjabloonMenu')) openChatSjablonen({ vervangSlash: true }); }); } }
+  tekenChatBijlagen();
+  $('#cpBack')?.addEventListener('click', () => sluitChat());
   const kaartKnop = $('#cpCard');
-  if (kaartKnop) kaartKnop.onclick = () => openOrderVers(info.orderId);
+  if (kaartKnop) kaartKnop.onclick = () => openOrderVers(opdrachtId);
+  const naamKnop = $('#cpNaam');
+  if (naamKnop) naamKnop.onclick = () => openCustomerDossier(doel);
+  const telKnop = $('#cpTel');
+  if (telKnop) telKnop.onclick = () => kopieerTelefoon(telefoon);
+  // ZOEKEN IN DIT GESPREK: de treffers worden geel; met de pijltjes loop je erdoorheen.
+  const zoekBalk = $('#cpZoekBalk'); const zoekIn = $('#cpZoekIn');
+  const zoekOpnieuw = (naarTreffer) => renderChatPane(false, { uitCache: true, naarTreffer });
+  $('#cpZoekKnop').onclick = () => {
+    const open = zoekBalk.hidden;
+    zoekBalk.hidden = !open; $('#cpZoekKnop').classList.toggle('aan', open);
+    if (open) { _chatZoekIn = { cid: doel, q: zoekIn.value, i: -1 }; zoekIn.focus(); zoekIn.select(); zoekOpnieuw(true); }
+    else { _chatZoekIn = { cid: null, q: '', i: -1 }; zoekIn.value = ''; zoekOpnieuw(false); }
+  };
+  $('#cpZoekSluit').onclick = () => { if (!zoekBalk.hidden) $('#cpZoekKnop').click(); };
+  let zoekTimer = null;
+  zoekIn.oninput = () => { clearTimeout(zoekTimer); zoekTimer = setTimeout(() => { _chatZoekIn = { cid: doel, q: zoekIn.value, i: -1 }; zoekOpnieuw(true); }, 180); };
+  const zoekStap = (stap) => {
+    const n = $$('#cpMsgs mark.cz').length; if (!n) return;
+    _chatZoekIn.i = ((_chatZoekIn.i < 0 ? n - 1 : _chatZoekIn.i) + stap + n) % n; zoekOpnieuw(true);
+  };
+  $('#cpZoekVorige').onclick = () => zoekStap(-1);
+  $('#cpZoekVolgende').onclick = () => zoekStap(1);
+  zoekIn.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); zoekStap(e.shiftKey ? 1 : -1); } else if (e.key === 'Escape') { e.stopPropagation(); $('#cpZoekSluit').click(); } };
+  zetZoekTeller(false);
   // "Afgehandeld" (zelfde markering als op Start): geen antwoord nodig → uit "Wacht op antwoord".
   const afgKnop = $('#cpAfgehandeld');
   if (afgKnop) afgKnop.onclick = () => eenKeer(afgKnop, async () => {
@@ -1432,7 +1933,7 @@ async function renderChatPane(scrollDown) {
       await api(`/api/chats/${encodeURIComponent(doel)}/afgehandeld`, 'POST', {});
       const it = _chatList.find((c) => c.id === doel); if (it) it.wacht = false;
       $('#cpWacht')?.remove();
-      tekenChatLijst(_chatList);
+      _lastChatListHtml = ''; tekenChatLijst(_chatList);
       toast('Afgehandeld — staat niet meer bij "Wacht op antwoord"');
     } catch (err) { toast(err.message, true); }
   });
@@ -1446,26 +1947,37 @@ async function renderChatPane(scrollDown) {
   zetKanaalUi();
   const kanaalKnop = $('#cpKanaal');
   if (kanaalKnop && kanaalKnop.tagName === 'BUTTON') kanaalKnop.onclick = () => { kanaal = kanaal === 'email' ? 'whatsapp' : 'email'; zetKanaalUi(); };
+  // Paperclip: foto of PDF kiezen → uploaden → gaat mee met het volgende bericht.
+  const clip = $('#cpClip'); const bestandVeld = $('#cpFile');
+  if (clip && bestandVeld) {
+    clip.onclick = () => bestandVeld.click();
+    bestandVeld.onchange = async () => { const f = [...bestandVeld.files]; bestandVeld.value = ''; if (f.length) await chatKiesBestanden(f); };
+  }
+  const sjKnop = $('#cpSjabloon');
+  if (sjKnop) sjKnop.onclick = () => { if ($('#cpSjabloonMenu')) sluitChatSjablonen(); else openChatSjablonen(); };
   const stuur = $('#cpSend');
-  if (stuur) stuur.onclick = async () => {
+  if (stuur) stuur.onclick = () => eenKeer(stuur, async () => {
     const veldNu = $('#cpText');
     const text = (veldNu?.value || '').trim();
-    if (!text) return;
     const cidVerstuurd = _chatActive;   // vóór het wachten: intussen kan een ander gesprek open staan
-    stuur.disabled = true;
+    const bijl = (_chatBijlagen[cidVerstuurd] || []).slice();
+    if (!text && !bijl.length) return;
+    if (_chatUploadBezig) { toast('Even wachten: de bijlage wordt nog geüpload.'); return; }
     try {
       const sendUrl = isTelChat
-        ? `/api/chats/nummer/${encodeURIComponent(_chatActive.slice(4))}/send`
-        : `/api/chats/${_chatActive}/send`;
-      const r = await api(sendUrl, 'POST', isTelChat ? { text } : { text, kanaal });
-      if (veldNu && _chatActive === cidVerstuurd) veldNu.value = '';
+        ? `/api/chats/nummer/${encodeURIComponent(cidVerstuurd.slice(4))}/send`
+        : `/api/chats/${cidVerstuurd}/send`;
+      const body = isTelChat ? { text } : { text, kanaal };
+      if (bijl.length) body.bijlagen = bijl.map((b) => ({ file: b.file, filename: b.filename, mime: b.mime }));
+      const r = await api(sendUrl, 'POST', body);
+      if (veldNu && _chatActive === cidVerstuurd) { veldNu.value = ''; veldNu.style.height = ''; }
       delete _chatConcept[cidVerstuurd]; bewaarChatConcept();
+      delete _chatBijlagen[cidVerstuurd]; if (_chatActive === cidVerstuurd) tekenChatBijlagen();
       if (r.kanaal === 'email') toast('E-mail verstuurd');
       else if (r.nietVerstuurbaar) toast(`Dit appje gaat NIET uit: ${r.nietVerstuurbaar}`, true);
       await renderChatPane(true);
     } catch (err) { toast(err.message, true); }
-    finally { const k = $('#cpSend'); if (k) k.disabled = false; }
-  };
+  });
   const veld = $('#cpText');
   if (veld) veld.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); $('#cpSend')?.click(); } });
 }
@@ -1487,6 +1999,9 @@ function showView(view, tab) {
     }
   }
   const anderView = state.view !== view;
+  // Weg uit Berichten met een open gesprek (telefoon): de eigen stap in de browsergeschiedenis
+  // opruimen, anders doet de terug-knop op het volgende scherm één keer niets.
+  if (state.view === 'chats' && view !== 'chats') { sluitChatMenu(); sluitChatSjablonen(); chatHistorieWeg(); }
   state.view = view;
   if (view !== 'assistant') ssPollActive = false; // statusscan-pollen stoppen buiten de AI-pagina
   // Koppelcode-timer stoppen buiten Instellingen (28 sep 2026): de view wordt alleen
@@ -1668,10 +2183,11 @@ function zetOvDeel(id, html) {
 // korte, wegklikbare uitleg per rol: op Start (kantoor) en boven het bord (monteur), en altijd
 // terug te vinden via Account. Het is een gewone kaart in de pagina — geen venster dat je werk
 // blokkeert. "Gezien" wordt per toestel onthouden (localStorage).
-const NIEUW_VERSIE = '2026-12-2';   // ontwerp 2 (bovenbalk, Start in twee kolommen, bord, inbox)
+const NIEUW_VERSIE = '2026-12-3';   // Berichten zoals WhatsApp (vegen, menu per gesprek, standaardteksten, bijlagen)
 function nieuwGezien() { try { return localStorage.getItem('ksNieuwGezien') === NIEUW_VERSIE; } catch { return false; } }
 function nieuwPunten() {
   if (state.me && state.me.role === 'monteur') return [
+    ['Berichten', 'Tussen de berichten staat nu de datum. Op de telefoon: veeg vanaf de linkerrand om terug te gaan naar de lijst, of gebruik de terug-knop van je telefoon. Een foto bekijk je groot: vegen voor de volgende, twee vingers om in te zoomen.'],
     ['Zoeken', 'Het zoekveld staat nu bovenaan (op de telefoon: op Start en onderin bij Zoek). Je zoekt op naam, 06-nummer, postcode of factuurnummer.'],
     ['Snel filteren', 'Boven je opdrachten staan knoppen: Klant reageerde, Spoed en Ligt stil.'],
     ['Mijn dag', 'Bovenaan je opdrachten staan je afspraken van vandaag, op tijd, met Bel en Route.'],
@@ -1697,6 +2213,13 @@ function nieuwPunten() {
     ['Annuleren met reden', 'Kies bij annuleren een reden. Op Cijfers zie je daarna waarom klanten afhaken.'],
     ['Factuur', 'Reparatielocatie is in te vullen in de factuur. Een verstuurde, betaalde factuur kun je corrigeren binnen hetzelfde nummer (knop Corrigeren, met reden).'],
   ];
+  punten.unshift(
+    ['Berichten: werkt nu als WhatsApp', 'Tussen de berichten staat de datum en onder ons eigen bericht wie het stuurde. De opdracht van het gesprek staat als blauwe knop bovenaan. Tik op de naam voor het klantdossier en op het nummer om het te kopiëren.'],
+    ['Berichten: acties per gesprek', 'In de lijst: wijs een gesprek aan en klik op het knopje rechtsboven (of klik met rechts) voor Ongelezen, Vastpinnen en Afgehandeld. Op de telefoon: lang indrukken, of vegen — naar rechts is gelezen/ongelezen, naar links is afgehandeld of vastpinnen.'],
+    ['Berichten: vegen in het gesprek (telefoon)', 'Veeg vanaf de linkerrand om terug te gaan naar de lijst; de terug-knop van je telefoon doet hetzelfde. Veeg in het midden naar links of rechts om te wisselen tussen WhatsApp, E-mail en Alles.'],
+    ['Berichten: standaardteksten en bijlagen', 'Naast het typveld: de paperclip stuurt een foto of PDF mee (via WhatsApp of als e-mailbijlage), de bliksem zet een standaardtekst in het typveld. Sneller: typ / in een leeg typveld. Er gaat niets uit tot je op versturen tikt.'],
+    ['Berichten: zoeken, oudere berichten, opnieuw proberen', 'Het vergrootglas zoekt binnen één gesprek. Scrol je naar boven, dan laadt het CRM oudere berichten. Staat er onder een mislukt appje "Opnieuw proberen", dan kun je het met één tik nog eens versturen.'],
+  );
   punten.unshift(['WhatsApp naar klanten', 'Klanten krijgen WhatsApp alleen nog via het officiële nummer. Het wegwerpnummer leest de groepen en stuurt opdrachten door naar de monteur. Lukt een appje niet, dan staat in Berichten de reden erbij.']);
   if (hasPerm('settings')) punten.splice(1, 0, ['Een knop per automatisch WhatsApp-bericht', 'Instellingen → Berichten aan klanten → "Automatische WhatsApp-berichten": per bericht (ontvangstbevestiging, afspraak, herinnering, review, offerte, betaalherinnering) kies je of de klant het ook via WhatsApp krijgt.']);
   if (hasPerm('settings')) punten.push(['Instellingen', 'Kies links een onderwerp of zoek een instelling op een woord. Er is niets verdwenen.']);
@@ -9652,6 +10175,8 @@ async function openCommandPalette() {
 
 // ---------- Foto-viewer (lightbox) ----------
 // Toont een foto schermvullend met kruisje, Esc om te sluiten en pijltjes ← → tussen foto's.
+// Telefoon (2 dec 2026): vegen links/rechts = vorige/volgende foto, omlaag vegen = sluiten,
+// twee vingers = inzoomen, dubbel tikken = in-/uitzoomen, ingezoomd met één vinger schuiven.
 function openLightbox(images, start = 0) {
   if (!images || !images.length) return;
   let i = Math.max(0, Math.min(start, images.length - 1));
@@ -9661,13 +10186,19 @@ function openLightbox(images, start = 0) {
   root.innerHTML = `
     <button class="lb-close" title="Sluiten (Esc)">${icon('x', 24)}</button>
     ${multi ? `<button class="lb-nav lb-prev" title="Vorige (←)">${icon('chevron-left', 30)}</button>` : ''}
-    <img class="lb-img" src="" alt="">
+    <img class="lb-img" src="" alt="" draggable="false">
     ${multi ? `<button class="lb-nav lb-next" title="Volgende (→)">${icon('chevron-right', 30)}</button>` : ''}
     <div class="lb-counter"></div>`;
   document.body.appendChild(root);
   const imgEl = $('.lb-img', root);
   const counter = $('.lb-counter', root);
-  const show = () => { imgEl.src = images[i].url; counter.textContent = multi ? `${i + 1} / ${images.length}` : ''; };
+  let schaal = 1, tx = 0, ty = 0;
+  const zet = (vloeiend) => {
+    imgEl.style.transition = vloeiend ? 'transform .16s ease, opacity .16s ease' : '';
+    imgEl.style.transform = (schaal === 1 && !tx && !ty) ? '' : `translate(${tx}px, ${ty}px) scale(${schaal})`;
+  };
+  const herstel = (vloeiend) => { schaal = 1; tx = 0; ty = 0; imgEl.style.opacity = ''; root.style.background = ''; zet(vloeiend); };
+  const show = () => { herstel(false); imgEl.src = images[i].url; counter.textContent = multi ? `${i + 1} / ${images.length}` : ''; };
   const close = () => { root.remove(); document.removeEventListener('keydown', onKey); };
   const prev = () => { i = (i - 1 + images.length) % images.length; show(); };
   const next = () => { i = (i + 1) % images.length; show(); };
@@ -9679,7 +10210,63 @@ function openLightbox(images, start = 0) {
   $('.lb-close', root).onclick = close;
   $('.lb-prev', root)?.addEventListener('click', (e) => { e.stopPropagation(); prev(); });
   $('.lb-next', root)?.addEventListener('click', (e) => { e.stopPropagation(); next(); });
-  root.addEventListener('click', (e) => { if (e.target === root || e.target === imgEl) close(); });
+  // Aanraken: de klik die een telefoon na een tik nog stuurt mag de foto niet sluiten (anders
+  // kun je nooit dubbel tikken om in te zoomen). Met de muis sluit een klik zoals altijd.
+  let laatsteAanraking = 0;
+  root.addEventListener('click', (e) => {
+    if (e.target === imgEl && Date.now() - laatsteAanraking < 700) return;
+    if (e.target === root || e.target === imgEl) close();
+  });
+  let modus = '', x0 = 0, y0 = 0, dx = 0, dy = 0, afstand0 = 0, schaal0 = 1, tx0 = 0, ty0 = 0, laatsteTik = 0, tikX = 0, tikY = 0, bewogen = false;
+  const afstand = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  root.addEventListener('touchstart', (e) => {
+    laatsteAanraking = Date.now();
+    if (e.target.closest('.lb-close, .lb-nav')) { modus = ''; return; }
+    if (e.touches.length === 2) { modus = 'knijp'; afstand0 = afstand(e.touches) || 1; schaal0 = schaal; bewogen = true; return; }
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY; dx = 0; dy = 0; tx0 = tx; ty0 = ty; bewogen = false;
+    modus = schaal > 1 ? 'schuif' : 'veeg';
+    imgEl.style.transition = '';
+  }, { passive: true });
+  root.addEventListener('touchmove', (e) => {
+    if (!modus) return;
+    e.preventDefault();                       // de pagina erachter mag niet meescrollen of inzoomen
+    if (modus === 'knijp' && e.touches.length === 2) {
+      schaal = Math.max(1, Math.min(5, schaal0 * (afstand(e.touches) / afstand0)));
+      if (schaal === 1) { tx = 0; ty = 0; }
+      zet(false); return;
+    }
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0]; dx = t.clientX - x0; dy = t.clientY - y0;
+    if (Math.abs(dx) > 8 || Math.abs(dy) > 8) bewogen = true;
+    if (modus === 'schuif') { tx = tx0 + dx; ty = ty0 + dy; zet(false); }
+    else if (modus === 'veeg') {
+      if (Math.abs(dx) >= Math.abs(dy)) { tx = multi ? dx : dx * 0.25; ty = 0; }
+      else { tx = 0; ty = Math.max(0, dy); root.style.background = `rgba(15, 18, 24, ${Math.max(0.35, 0.88 - ty / 500)})`; }
+      zet(false);
+    }
+  }, { passive: false });
+  root.addEventListener('touchend', (e) => {
+    laatsteAanraking = Date.now();
+    const m = modus;
+    if (m === 'knijp') { if (e.touches.length) return; modus = ''; if (schaal < 1.08) herstel(true); return; }
+    modus = '';
+    if (m === 'veeg') {
+      if (multi && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) { if (dx < 0) next(); else prev(); return; }
+      if (dy > 90 && dy > Math.abs(dx)) { close(); return; }
+      herstel(true);
+    }
+    // Dubbel tikken op de foto: inzoomen op die plek, of terug naar passend.
+    if (!bewogen && e.target === imgEl) {
+      const nu = Date.now();
+      if (nu - laatsteTik < 320 && Math.abs(x0 - tikX) < 30 && Math.abs(y0 - tikY) < 30) {
+        laatsteTik = 0;
+        if (schaal > 1) herstel(true);
+        else { const r = imgEl.getBoundingClientRect(); schaal = 2.5; tx = (r.left + r.width / 2 - x0) * 1.5; ty = (r.top + r.height / 2 - y0) * 1.5; zet(true); }
+      } else { laatsteTik = nu; tikX = x0; tikY = y0; }
+    }
+  });
+  root.addEventListener('touchcancel', () => { modus = ''; if (schaal === 1) herstel(true); });
   document.addEventListener('keydown', onKey);
   show();
 }
@@ -9701,7 +10288,7 @@ document.addEventListener('click', (e) => {
   const a = e.target.closest('.att-img');
   if (!a) return;
   e.preventDefault();
-  const grid = a.closest('.attach-grid') || document;
+  const grid = a.closest('#cpMsgs') || a.closest('.attach-grid') || document;
   const imgs = $$('.att-img', grid).map((el) => ({ url: el.getAttribute('href'), name: el.getAttribute('title') || '' }));
   const idx = imgs.findIndex((x) => x.url === a.getAttribute('href'));
   openLightbox(imgs.length ? imgs : [{ url: a.getAttribute('href') }], Math.max(0, idx));

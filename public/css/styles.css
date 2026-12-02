@@ -2165,3 +2165,107 @@ table th { font-size: 12px; font-weight: 500; letter-spacing: .03em; color: var(
   .cp-tabs { padding: 6px 10px; }
   .cp-tab { min-height: 40px; font-size: 14px; }
 }
+
+/* ---------- Berichten zoals WhatsApp (2 dec 2026): acties op een gesprek, vegen, datumregels,
+   zoeken in een gesprek, bijlagen en standaardteksten ---------- */
+/* Lijst: elke rij is een omhulsel om het gesprek heen, zodat er een ⋯-knop naast kan staan en
+   de rij kan schuiven tijdens een veeg. */
+.chat-rij { position: relative; overflow: hidden; }
+.chat-rij .chat-item { touch-action: pan-y; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.chat-rij.veegt .chat-item { position: relative; z-index: 1; background: var(--panel); }
+.ci-veeg { display: none; position: absolute; inset: 0; align-items: center; gap: 8px; padding: 0 18px; color: #fff; font-size: 14px; font-weight: 600; opacity: .72; }
+.ci-veeg-r { justify-content: flex-start; background: #1fa855; }
+.ci-veeg-l { justify-content: flex-end; background: #d4893a; }
+.chat-rij.veeg-rechts .ci-veeg-r, .chat-rij.veeg-links .ci-veeg-l { display: flex; }
+.chat-rij.veeg-ver .ci-veeg { opacity: 1; }
+.ci-vast { display: inline-flex; flex-shrink: 0; color: var(--muted); }
+.ci-concept { color: #b45309; font-weight: 600; }
+/* ⋯-knop: alleen met een muis (op de telefoon: vegen of lang indrukken). Hij neemt bij het
+   aanwijzen de plek van de tijd in, zodat er niets verspringt. */
+.ci-meer { display: none; position: absolute; top: 7px; right: 10px; z-index: 2; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); color: var(--ink-soft); align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.ci-meer:focus-visible { display: inline-flex; }
+@media (hover: hover) {
+  .chat-rij:hover .ci-meer { display: inline-flex; }
+  .chat-rij:hover .ci-time, .chat-rij:hover .ci-vast { visibility: hidden; }
+  .ci-meer:hover { background: var(--line-soft); color: var(--ink); }
+}
+.chat-menu { position: fixed; z-index: 260; min-width: 240px; max-width: calc(100vw - 16px); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, .18); padding: 6px; }
+.chat-menu-kop { font-size: 12px; color: var(--muted); padding: 6px 10px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; padding: 8px 10px; border: 0; background: transparent; border-radius: 8px; font: inherit; font-size: 14px; color: var(--ink); cursor: pointer; text-align: left; }
+.chat-menu button:hover, .chat-menu button:focus-visible { background: var(--line-soft); outline: none; }
+/* Kop van het gesprek: naam (= klantdossier), nummer (= kopiëren), zoeken en de opdracht-knop. */
+.chat-pane { position: relative; }
+/* Naam met het nummer eronder (zoals in WhatsApp): past ook op een smal scherm, en beide blijven aan te tikken. */
+.cp-head .cp-who { display: flex; flex-direction: column; align-items: flex-start; gap: 0; line-height: 1.25; white-space: normal; }
+.cp-naam, .cp-naam-vast { font: inherit; font-weight: 600; color: var(--ink); background: none; border: 0; padding: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.cp-naam { cursor: pointer; }
+.cp-tel { font: inherit; font-size: 12.5px; color: var(--muted); background: none; border: 0; padding: 1px 4px 1px 0; border-radius: 6px; cursor: copy; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+@media (hover: hover) { .cp-naam:hover { text-decoration: underline; } .cp-tel:hover { background: var(--line-soft); color: var(--ink); } }
+.cp-ikoon { flex-shrink: 0; width: 38px; height: 38px; border-radius: 50%; border: 0; background: transparent; color: var(--ink-soft); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.cp-ikoon:hover, .cp-ikoon.aan { background: var(--line-soft); color: var(--ink); }
+.cp-opdracht { flex-shrink: 1; min-width: 0; max-width: 48%; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cp-opdracht:hover { filter: brightness(1.07); background: var(--accent); color: #fff; }
+.cp-opdracht svg { vertical-align: -2px; }
+.cp-zoekbalk { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex-shrink: 0; color: var(--muted); }
+.cp-zoekbalk[hidden] { display: none; }
+.cp-zoekbalk input { flex: 1; min-width: 0; height: 36px; border: 1px solid var(--line); border-radius: 999px; padding: 0 12px; background: var(--panel-2); color: var(--ink); font: inherit; font-size: 14px; }
+.cp-zoek-tel { flex-shrink: 0; white-space: nowrap; }
+.chat-pane mark.cz { background: #ffe66b; color: #111; border-radius: 3px; padding: 0 1px; }
+.chat-pane mark.cz.nu { background: #ff9f1a; }
+/* Datumregel en opdracht-regel tussen de berichten (vaste lichte kleuren: het gesprek heeft
+   altijd de lichte WhatsApp-achtergrond). */
+.cp-dag, .cp-opdracht-sep, .cp-ouder-rij { display: flex; justify-content: center; margin: 6px 0 2px; flex-shrink: 0; }
+.cp-dag span { background: #fff; color: #54656f; font-size: 12px; padding: 4px 11px; border-radius: 8px; box-shadow: 0 1px .5px rgba(11, 20, 26, .13); }
+.cp-opdracht-sep a { background: #e8eefb; color: #2f5fc4; font-size: 12px; font-weight: 500; padding: 4px 11px; border-radius: 8px; text-decoration: none; display: inline-flex; align-items: center; gap: 5px; max-width: 92%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-ouder { border: 1px solid #c9d0db; background: #fff; color: #2f5fc4; border-radius: 999px; padding: 6px 14px; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; min-height: 34px; }
+.chat-pane .wa-door { color: rgba(17, 27, 33, .62); font-weight: 500; }
+.chat-pane .wa-opnieuw { margin-left: 8px; display: inline-flex; align-items: center; gap: 4px; min-height: 28px; border: 1px solid var(--danger); color: var(--danger); background: #fff; border-radius: 999px; padding: 2px 10px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.chat-pane .wa-foutregel { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.cp-msgs.kom-rechts { animation: cp-in-r .16s ease; }
+.cp-msgs.kom-links { animation: cp-in-l .16s ease; }
+@keyframes cp-in-r { from { transform: translateX(42px); opacity: .25; } to { transform: none; opacity: 1; } }
+@keyframes cp-in-l { from { transform: translateX(-42px); opacity: .25; } to { transform: none; opacity: 1; } }
+/* Bijlagen die met het volgende bericht meegaan. */
+.cp-bijlagen { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px 0; background: var(--panel); flex-shrink: 0; }
+.cp-bijlagen[hidden] { display: none; }
+.cp-bijl { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 4px 6px 4px 4px; font-size: 13px; color: var(--ink); background: var(--panel-2); }
+.cp-bijl img { width: 34px; height: 34px; object-fit: cover; border-radius: 6px; }
+.cp-bijl-naam { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
+.cp-bijl-weg { width: 24px; height: 24px; border-radius: 50%; border: 0; background: var(--line-soft); color: var(--ink-soft); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; flex-shrink: 0; }
+.cp-bijl-bezig { padding: 9px 12px; color: var(--muted); }
+/* Standaardteksten: paneel boven de verstuurbalk. */
+.cp-sjabloonmenu { position: absolute; left: 10px; right: 10px; bottom: 70px; z-index: 5; max-height: min(64%, 440px); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, .2); padding: 10px 12px; }
+.cp-sj-kop { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cp-sj-sluit { width: 30px; height: 30px; border-radius: 50%; border: 0; background: transparent; color: var(--ink-soft); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.cp-sj-uitleg { margin: 2px 0 6px; }
+.cp-sj-zoek { height: 36px; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; font: inherit; font-size: 14px; background: var(--panel-2); color: var(--ink); margin-bottom: 6px; }
+.cp-sj-lijst { overflow-y: auto; display: flex; flex-direction: column; gap: 4px; min-height: 0; }
+.cp-sj-item { display: flex; flex-direction: column; gap: 2px; text-align: left; border: 1px solid var(--line-soft); background: transparent; border-radius: 8px; padding: 8px 10px; font: inherit; color: var(--ink); cursor: pointer; flex-shrink: 0; }
+.cp-sj-item[hidden] { display: none; }
+.cp-sj-item:hover, .cp-sj-item:focus-visible { background: var(--line-soft); outline: none; }
+.cp-sj-item strong { font-size: 14px; font-weight: 600; line-height: 1.3; }
+.cp-sj-kop strong { font-size: 15px; }
+.cp-sj-item span { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-sj-voet { margin-top: 8px; }
+/* Fotoweergave: vegen/knijpen gaat over de foto, niet over de pagina erachter. */
+.lightbox { touch-action: none; overscroll-behavior: contain; }
+.lightbox .lb-img { -webkit-user-select: none; user-select: none; -webkit-user-drag: none; will-change: transform; }
+@media (max-width: 820px) {
+  /* Terugvegen: het gesprek schuift met je vinger mee en de lijst ligt eronder. */
+  .chats-layout.veegt { position: relative; }
+  .chats-layout.veegt .chat-list-kolom { display: block; }
+  .chats-layout.veegt .chat-pane { position: absolute; left: 0; right: 0; top: 0; z-index: 3; box-shadow: -10px 0 26px rgba(0, 0, 0, .14); }
+  .cp-head { gap: 6px; }
+  .cp-op-titel, .cp-kn-tekst { display: none; }
+  .cp-ikoon { width: 40px; height: 40px; }
+  .cp-send { gap: 6px; padding: 8px; }
+  .cp-zoekbalk input, .cp-sj-zoek { font-size: 16px; }
+  .cp-sjabloonmenu { left: 6px; right: 6px; bottom: 64px; max-height: 62%; }
+  .chat-menu button { min-height: 46px; font-size: 15px; }
+}
+/* Smal laptopvenster (zijbalk + lijst + gesprek naast elkaar): de lijst iets smaller, zodat het
+   gesprek genoeg ruimte houdt. */
+@media (min-width: 821px) and (max-width: 1100px) { .chats-layout { grid-template-columns: 270px minmax(0, 1fr); } }
+/* Laptop: de filterknoppen boven de lijst lopen door op een tweede regel (met een muis kun je
+   een verborgen rij niet opzij vegen). */
+@media (hover: hover) and (min-width: 821px) { .chat-filters { flex-wrap: wrap; overflow: visible; } }
