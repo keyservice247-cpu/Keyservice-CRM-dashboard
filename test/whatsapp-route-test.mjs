@@ -485,7 +485,12 @@ try {
     ok('foto groter dan 5 MB → 413 met uitleg', groot.status === 413 && /5 MB/.test(groot.json.error || ''), JSON.stringify(groot.json));
     const grootPdf = await upload(Buffer.alloc(25 * 1024 * 1024 + 10, 1), 'application/pdf', 'groot.pdf');
     ok('PDF groter dan 25 MB → 413 met uitleg', grootPdf.status === 413 && /25 MB/.test(grootPdf.json.error || ''), JSON.stringify(grootPdf.json));
-    ok('PDF van 6 MB mag wel', (await upload(Buffer.alloc(6 * 1024 * 1024, 2), 'application/pdf', 'tekening.pdf')).status === 200);
+    ok('PDF van 6 MB mag wel', (await upload(Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(6 * 1024 * 1024, 2)]), 'application/pdf', 'tekening.pdf')).status === 200);
+    // Eindcontrole 2 dec: de INHOUD moet kloppen met het soort bestand (een PDF met de naam .jpg
+    // kwam anders als kapotte "foto" bij de klant aan).
+    const nep = await upload(pdf('vermomd'), 'image/jpeg', 'document.jpg');
+    ok('een PDF die zich als JPG voordoet → 400 met uitleg', nep.status === 400 && /geen echte JPG, PNG of PDF/.test(nep.json?.error || ''), JSON.stringify(nep.json));
+    ok('platte tekst als PNG en als PDF → 400', (await upload(Buffer.from('gewoon tekst '.repeat(30)), 'image/png', 'x.png')).status === 400 && (await upload(Buffer.from('gewoon tekst '.repeat(30)), 'application/pdf', 'x.pdf')).status === 400);
     ok('leeg bestand → 400', (await upload(Buffer.alloc(0), 'image/png', 'leeg.png')).status === 400);
     ok('zonder inlog → 401', (await upload(jpg(99), 'image/jpeg', 'x.jpg', false)).status === 401);
 

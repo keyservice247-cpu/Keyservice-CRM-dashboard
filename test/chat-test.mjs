@@ -607,6 +607,17 @@ const mijnNaam = ik?.user?.name || ik?.name || '';
   const nUit = n2.items.find((t) => t.outgoing);
   ok('onbekend nummer: standaard alles, uitgaand met door + outboxId', n2.meer === false && n2.items.length === 24 && nUit?.outboxId === nUit?.id && nUit?.door?.naam === mijnNaam && nUit?.waStatus === 'queued', JSON.stringify([n2.items.length, nUit]));
   await leesAlles();
+  // Eindcontrole 2 dec: een te lang bericht wordt GEWEIGERD (met uitleg), nooit stil afgekapt.
+  const voorLang = ((await api('GET', '/api/whatsapp/outbox-status?full=1')).json || []).length;
+  const lang = 'A'.repeat(4500) + 'EINDE';
+  const teLang = await api('POST', '/api/chats/' + wa.id + '/send', { text: lang });
+  ok('WhatsApp-bericht boven de 4000 tekens → 400 met uitleg (niet afgekapt)', teLang.status === 400 && /te lang voor WhatsApp/.test(teLang.json?.error || '') && /4505/.test(teLang.json?.error || ''), JSON.stringify(teLang.json));
+  const teLangTel = await api('POST', '/api/chats/nummer/0612345633/send', { text: lang });
+  ok('idem naar een onbekend nummer', teLangTel.status === 400 && /te lang/.test(teLangTel.json?.error || ''));
+  ok('er is niets in de wachtrij gezet', ((await api('GET', '/api/whatsapp/outbox-status?full=1')).json || []).length === voorLang);
+  const precies = await api('POST', '/api/chats/' + wa.id + '/send', { text: 'B'.repeat(3995) + 'EINDE' });
+  const itPrecies = ((await api('GET', '/api/whatsapp/outbox-status?full=1')).json || []).find((o) => o.id === precies.json?.id);
+  ok('precies 4000 tekens gaat wél, compleet', precies.status === 200 && !!itPrecies && itPrecies.text.length === 4000 && itPrecies.text.endsWith('EINDE'), JSON.stringify([precies.status, itPrecies && itPrecies.text.length]));
 }
 
 console.log(`\n========== RESULTAAT: ${passed} geslaagd, ${failed} gefaald ==========`);

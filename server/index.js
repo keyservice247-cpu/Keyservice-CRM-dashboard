@@ -1003,7 +1003,9 @@ app.post('/api/chats/nummer/:phone/send', requireRole('admin', 'assistent'), (re
   const p = matchPhone(req.params.phone || '');
   const digits = p.replace(/\D/g, '');
   if (digits.length < 6 || digits.length > 13) return res.status(400).json({ error: 'Ongeldig nummer' });
-  const text = String(req.body?.text || '').trim().slice(0, 4000);
+  const text = String(req.body?.text || '').trim();
+  const teLang = chatTekstTeLang(text, 'whatsapp');
+  if (teLang) return res.status(400).json({ error: teLang });
   const gelezen = leesChatBijlagen(req.body?.bijlagen, 'whatsapp');
   if (gelezen.error) return res.status(gelezen.status).json({ error: gelezen.error });
   const bijlagen = gelezen.bijlagen;
@@ -1061,8 +1063,10 @@ app.post('/api/chats/:id/send', requireRole('admin', 'assistent', 'monteur'), as
   if (req.user.role === 'monteur') {
     return res.status(403).json({ error: 'Meelezen mag; zelf berichten typen loopt via kantoor. Versturen kan met de vaste knoppen op de kaart: Onderweg, Factuur/Offerte of Review.' });
   }
-  const text = String(req.body?.text || '').trim().slice(0, 4000);
+  const text = String(req.body?.text || '').trim();
   const kanaal = req.body?.kanaal === 'email' ? 'email' : 'whatsapp';
+  const teLang = chatTekstTeLang(text, kanaal);
+  if (teLang) return res.status(400).json({ error: teLang });
   // Foto of PDF mee (2 dec 2026): eerst geüpload via POST /api/chats/bijlage, hier alleen de
   // bestandsnaam. Met een bijlage mag de tekst leeg zijn.
   const gelezen = leesChatBijlagen(req.body?.bijlagen, kanaal);
@@ -1208,6 +1212,30 @@ const chatTeGrootTekst = (mime) => (mime === 'application/pdf'
   ? 'Deze PDF is te groot. Een PDF mag hooguit 25 MB zijn.'
   : 'Deze foto is te groot. Een foto mag hooguit 5 MB zijn — maak hem kleiner en probeer opnieuw.');
 const chatBestandPast = (file, mime) => (CHAT_BIJLAGE_SOORTEN[mime] || []).includes(String(file).split('.').pop().toLowerCase());
+// TE LANG = WEIGEREN, NIET AFKAPPEN (2 dec 2026): een bericht boven de grens werd stil ingekort
+// en het scherm wiste daarna de tekst — de rest was zonder melding weg. Nu blijft de tekst in
+// het typveld staan en zegt de melding wat er aan de hand is.
+const CHAT_WA_MAX_TEKENS = 4000;
+const CHAT_MAIL_MAX_TEKENS = 50000;
+function chatTekstTeLang(text, kanaal) {
+  const n = String(text || '').length;
+  if (kanaal === 'email') return n > CHAT_MAIL_MAX_TEKENS ? `Deze e-mail is te lang (${n} tekens, hooguit ${CHAT_MAIL_MAX_TEKENS}). Kort hem in of stuur de tekst als PDF-bijlage mee. Er is niets verstuurd.` : '';
+  return n > CHAT_WA_MAX_TEKENS ? `Dit bericht is te lang voor WhatsApp (${n} tekens, hooguit ${CHAT_WA_MAX_TEKENS}). Kort het in of verdeel het over twee berichten. Er is niets verstuurd.` : '';
+}
+// Is het bestand ECHT wat het zegt te zijn? (eerste bytes: JPG, PNG of PDF). Een ander bestand
+// met de naam .jpg kwam anders als kapotte "foto" bij de klant aan.
+function inhoudPastBijSoort(file, mime) {
+  let b;
+  try {
+    const fd = fs.openSync(path.join(UPLOAD_DIR, String(file)), 'r');
+    try { b = Buffer.alloc(8); fs.readSync(fd, b, 0, 8, 0); } finally { fs.closeSync(fd); }
+  } catch { return false; }
+  if (mime === 'image/jpeg') return b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF;
+  if (mime === 'image/png') return b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47;
+  if (mime === 'application/pdf') return b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46;
+  return false;
+}
+const CHAT_INHOUD_TEKST = 'Dit bestand is geen echte JPG, PNG of PDF (de naam klopt niet met de inhoud). Sla het opnieuw op als JPG, PNG of PDF en probeer het nog eens.';
 const bijlageOmschrijving = (bijlagen) => (bijlagen.length ? `[${bijlagen.map((b) => b.filename).join(', ')}]` : '');
 /**
  * De bijlagen uit een verstuurverzoek nalopen. Het scherm geeft alleen { file, filename, mime };
@@ -1226,6 +1254,7 @@ function leesChatBijlagen(lijst, kanaal) {
     const mime = String((b && b.mime) || '').toLowerCase();
     if (!/^att_[a-zA-Z0-9_.]+$/.test(file) || !fileExists(file)) return { status: 400, error: 'Een van de bestanden is niet (meer) op de server gevonden. Voeg het opnieuw toe.' };
     if (!CHAT_BIJLAGE_SOORTEN[mime] || !chatBestandPast(file, mime)) return { status: 400, error: CHAT_SOORT_TEKST };
+    if (!inhoudPastBijSoort(file, mime)) return { status: 400, error: CHAT_INHOUD_TEKST };
     const size = fileSize(file);
     if (!size) return { status: 400, error: 'Een van de bestanden is leeg. Voeg het opnieuw toe.' };
     if (size > chatBijlageGrens(mime)) return { status: 413, error: chatTeGrootTekst(mime) };
@@ -1262,6 +1291,7 @@ app.post('/api/chats/bijlage', requireRole('admin', 'assistent'), async (req, re
   if (saved.size > grens) { weg(); return res.status(413).json({ error: chatTeGrootTekst(mime) }); }
   // Dezelfde inhoud stond er al onder een ander soort bestand: dan kan WhatsApp er niets mee.
   if (!chatBestandPast(saved.file, mime)) { weg(); return res.status(400).json({ error: 'Dit bestand kan zo niet worden meegestuurd. Sla het opnieuw op als JPG, PNG of PDF en probeer het nog eens.' }); }
+  if (!inhoudPastBijSoort(saved.file, mime)) { weg(); return res.status(400).json({ error: CHAT_INHOUD_TEKST }); }
   res.json({ bijlage: { file: saved.file, filename: saved.filename, mime, size: saved.size, url: saved.url, kind: saved.kind } });
 });
 
