@@ -814,6 +814,11 @@ eigenaar 23 nov: de roadmap uitvoeren, ALLES EERST OP DE TESTOMGEVING, `main` pa
   niets, dan gaat het dicht en verstuurt Enter gewoon. (l) Kort of ingezoomd laptopvenster: lijst
   minimaal 240 px, het gesprek krimpt mee zodat de verstuurbalk in het venster blijft.
   Stand 3 dec 2026: 34 serversuites 2.031 + browser 640 + rechten 23 = 2.694, 0 fouten.
+  PUNT 1 GEBOUWD (3 dec 2026, eigenaar "doe maar wel"): GESPREK SCHERMVULLEND OP DE TELEFOON. Zolang
+  een gesprek open staat (≤ 820 px) zet `syncChatStatusBar()` `body.chat-open`; CSS verbergt dan de
+  kopbalk (.sidebar), het menu onderaan, de bovenbalk, mededeling-/push-/testbalk en de statusbalk, en
+  het gesprek is 100dvh hoog (veilige zones boven/onder). Terug (pijl, veeg, terug-knop) of een ander
+  scherm haalt alles terug (showView wist de klasse). Laptop ongewijzigd. Browser 642 (+2).
 - **WERKGEHEUGEN IN BEELD (2 dec 2026, vraag eigenaar "houdt Render dit vol? ik kreeg een mail dat
   het geheugen vol zit"):** gemeten met een nagebootste database van 55 MB: in rust 270–470 MB,
   pieken tot 500–900 MB bij een back-up of meerdere schermen tegelijk — het Starter-abonnement

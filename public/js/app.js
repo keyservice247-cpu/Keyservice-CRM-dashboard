@@ -1150,6 +1150,10 @@ async function renderChatStatus() {
 // Statusbalk alleen tonen als hij niet in de weg zit: op de telefoon nooit boven een
 // OPEN gesprek (dan duwde hij de verstuurbalk onder de onderbalk uit beeld).
 function syncChatStatusBar() {
+  // GESPREK SCHERMVULLEND OP DE TELEFOON (punt 1, akkoord eigenaar 3 dec 2026): zolang een gesprek
+  // open staat verdwijnen de Keyservice-balk bovenaan en het menu onderaan (CSS op body.chat-open,
+  // alleen ≤ 820 px en alleen in Berichten). Terug = pijl, veeg vanaf de rand of de terug-knop.
+  document.body.classList.toggle('chat-open', !!_chatActive && state.view === 'chats');
   const bar = $('#chatStatusBar'); if (!bar) return;
   if (!bar.innerHTML.trim() || state.me.role === 'monteur') { bar.hidden = true; zetChatHoogte(); return; }
   const mobiel = window.matchMedia('(max-width: 820px)').matches;
@@ -2253,7 +2257,7 @@ function showView(view, tab) {
   const anderView = state.view !== view;
   // Weg uit Berichten met een open gesprek (telefoon): de eigen stap in de browsergeschiedenis
   // opruimen, anders doet de terug-knop op het volgende scherm één keer niets.
-  if (state.view === 'chats' && view !== 'chats') { sluitChatMenu(); sluitChatSjablonen(); chatHistorieWeg(); }
+  if (state.view === 'chats' && view !== 'chats') { sluitChatMenu(); sluitChatSjablonen(); chatHistorieWeg(); document.body.classList.remove('chat-open'); }
   state.view = view;
   if (view !== 'assistant') ssPollActive = false; // statusscan-pollen stoppen buiten de AI-pagina
   // Koppelcode-timer stoppen buiten Instellingen (28 sep 2026): de view wordt alleen

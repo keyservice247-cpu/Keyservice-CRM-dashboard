@@ -3524,6 +3524,21 @@ noErr('Berichten zoals WhatsApp (laptop)');
   await tp2.locator('#chatList .chat-item').first().click(); await tp2.waitForSelector('#cpMsgs'); await tp2.waitForTimeout(500);
   await tp2.goBack().catch(() => {}); await tp2.waitForTimeout(600);
   ok('telefoon: na verversen met een open gesprek blijft er geen dode stap achter (één keer geladen; terug sluit het gesprek en je blijft in Berichten)', geladen === 1 && !naHerlaad.stap && await tp2.evaluate(() => !document.querySelector('#chatsLayout').classList.contains('active-chat') && state.view === 'chats' && !(history.state && history.state.ksChat)), JSON.stringify([geladen, naHerlaad]));
+  // PUNT 1 (3 dec 2026): gesprek schermvullend op de telefoon — geen kopbalk en geen menu onderaan
+  // zolang een gesprek open staat; terug naar de lijst brengt ze weer.
+  const volStand = () => tp2.evaluate(() => { const zicht = (q) => { const e = document.querySelector(q); return !!e && getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().height > 0; }; const p = document.querySelector('#chatPane').getBoundingClientRect(); const s = document.querySelector('.cp-send')?.getBoundingClientRect(); return { open: document.body.classList.contains('chat-open'), kop: zicht('.sidebar'), menu: zicht('.bottom-nav'), paneTop: Math.round(p.top), paneH: Math.round(p.height), sendOnder: s ? Math.round(s.bottom) : null, ih: innerHeight, breed: document.documentElement.scrollWidth <= innerWidth }; });
+  if (await tp2.evaluate(() => document.querySelector('#chatsLayout').classList.contains('active-chat'))) { await tp2.click('#cpBack'); await tp2.waitForTimeout(500); }
+  const volLijst = await volStand();
+  await tp2.locator('#chatList .chat-item').first().click(); await tp2.waitForSelector('#cpMsgs'); await tp2.waitForTimeout(600);
+  const volOpen = await volStand();
+  ok('punt 1: gesprek open op de telefoon = schermvullend (geen kopbalk, geen menu; het gesprek vult het hele scherm en de verstuurbalk staat onderaan in beeld)', volLijst.kop && volLijst.menu && !volLijst.open && volOpen.open && !volOpen.kop && !volOpen.menu && volOpen.paneTop === 0 && volOpen.paneH === volOpen.ih && volOpen.sendOnder === volOpen.ih && volOpen.breed, JSON.stringify([volLijst, volOpen]));
+  await tp2.goBack().catch(() => {}); await tp2.waitForTimeout(600);
+  const volTerug = await volStand();
+  await tp2.locator('#chatList .chat-item').first().click(); await tp2.waitForSelector('#cpMsgs'); await tp2.waitForTimeout(500);
+  await tp2.evaluate(() => goView('board')); await tp2.waitForTimeout(700);
+  const volBord = await tp2.evaluate(() => ({ open: document.body.classList.contains('chat-open'), menu: getComputedStyle(document.querySelector('.bottom-nav')).display !== 'none' }));
+  await tp2.evaluate(() => goView('chats')); await tp2.waitForTimeout(500);
+  ok('punt 1: terug-knop en een ander scherm brengen de kopbalk en het menu terug', volTerug.kop && volTerug.menu && !volTerug.open && !volBord.open && volBord.menu, JSON.stringify([volTerug, volBord]));
   ok('Berichten zoals WhatsApp (telefoon): geen JS-fout', tFout.length === 0, tFout.slice(0, 3).join(' | '));
   await tp2.close();
 }

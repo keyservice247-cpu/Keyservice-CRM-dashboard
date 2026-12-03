@@ -2299,3 +2299,25 @@ table th { font-size: 12px; font-weight: 500; letter-spacing: .03em; color: var(
 .cp-zoek-ouder[hidden] { display: none; }
 /* Standaardteksten: met de pijltjes gekozen tekst. */
 .cp-sj-item.aan { background: var(--line-soft); border-color: var(--accent); }
+
+/* ---- Gesprek schermvullend op de telefoon (punt 1, 3 dec 2026) ----
+   Zolang een gesprek open staat: geen Keyservice-balk bovenaan, geen menu onderaan en geen
+   balken ertussen — het gesprek ÍS het scherm, zoals in WhatsApp. Terug naar de lijst (pijl,
+   veeg vanaf de rand, terug-knop van het toestel) haalt alles weer terug. Laptop: ongewijzigd. */
+@media (max-width: 820px) {
+  body[data-view="chats"].chat-open .sidebar,
+  body[data-view="chats"].chat-open .bottom-nav,
+  body[data-view="chats"].chat-open .topbalk,
+  body[data-view="chats"].chat-open .meded-balk,
+  body[data-view="chats"].chat-open .push-hint,
+  body[data-view="chats"].chat-open .test-balk,
+  body[data-view="chats"].chat-open .chat-statusbar { display: none !important; }
+  body[data-view="chats"].chat-open .content { padding: 0 !important; }
+  body[data-view="chats"].chat-open .chats-layout { margin: 0; }
+  body[data-view="chats"].chat-open .chat-pane { height: 100dvh; }
+  body[data-view="chats"].chat-open .cp-head { padding-top: calc(8px + env(safe-area-inset-top, 0px)); }
+  body[data-view="chats"].chat-open .chat-pane .cp-send { padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+  body[data-view="chats"].chat-open .toast { bottom: calc(84px + env(safe-area-inset-bottom)); }
+  /* Terugvegen: de lijst eronder krijgt zijn normale hoogte, zonder lege ruimte. */
+  body[data-view="chats"].chat-open .chats-layout.veegt .chat-list { height: calc(100dvh - 120px); }
+}
