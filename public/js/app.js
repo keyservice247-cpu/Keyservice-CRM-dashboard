@@ -717,7 +717,10 @@ async function loadChats(fromPulse) {
   try { list = await api('/api/chats'); } catch { return; }
   if (!Array.isArray(list)) return;
   _chatList = list;
-  leesOpenGesprek();
+  // Open gesprek met precies één nieuw bericht van de klant: dan weten we het kanaal al en hoeft
+  // de teller niet eerst even op te lichten. In alle andere gevallen beslist renderChatPane
+  // (met de verse berichten erbij).
+  { const open = _chatActive ? list.find((c) => c.id === _chatActive) : null; if (open && open.unread === 1 && !open.lastOut && open.lastKanaal) leesOpenGesprek({ kanalen: [open.lastKanaal === 'email' ? 'email' : 'whatsapp'] }); }
   // Zelfde betekenis als de pulse-badge: aantal gesprekken met iets ongelezens.
   const ongelezenChats = list.filter((c) => c.unread > 0).length;
   const badge = $('#chatBadge');
@@ -732,12 +735,27 @@ async function loadChats(fromPulse) {
 // erin maakte het gesprek "ongelezen" en telde mee in de teller, tot je wegklikte en terugkwam.
 // Alleen als het venster echt voor staat (niet op een ander tabblad of programma), en nooit bij
 // een gesprek dat je zelf op ongelezen hebt gezet.
+// EN ALLEEN ALS HET NIEUWE BERICHT OOK ECHT IN BEELD STAAT (naloop 2 dec): staat het tabblad
+// E-mail open en komt er een appje binnen, of lees je een stuk terug, dan zie je het nieuwe
+// bericht niet — dan blijft het gesprek ongelezen tot je naar dat tabblad gaat of naar beneden
+// scrolt. `opt.kanalen` = de kanalen van de ongelezen berichten als de aanroeper die al weet;
+// anders komen ze uit de zojuist opgehaalde geschiedenis.
 let _chatLeesBezig = false;
-function leesOpenGesprek() {
+function leesOpenGesprek(opt = {}) {
   if (!_chatActive || state.view !== 'chats' || document.visibilityState !== 'visible' || !document.hasFocus()) return false;
   const pane = $('#chatPane'); if (!pane || pane.dataset.chat !== _chatActive) return false;
   const item = _chatList.find((c) => c.id === _chatActive);
   if (!item || !(item.unread > 0) || item.handOngelezen) return false;
+  const tab = pane.dataset.tab || 'alles';
+  let kanalen = opt.kanalen;
+  if (!kanalen) {
+    if (!_chatHist || _chatHist.cid !== _chatActive) return false;
+    const inkomend = ((_chatHist.h && _chatHist.h.items) || []).filter((t) => t.channel !== 'systeem' && !t.outgoing);
+    if (inkomend.length < item.unread) return false;            // niet alles opgehaald: niet gokken
+    kanalen = inkomend.slice(-item.unread).map((t) => (t.channel === 'email' ? 'email' : 'whatsapp'));
+  }
+  if (!kanalen.length || (tab !== 'alles' && kanalen.some((k) => k !== tab))) return false;
+  const box = $('#cpMsgs'); if (!box || box.scrollHeight - box.scrollTop - box.clientHeight > 80) return false;   // je leest terug: het nieuwe bericht staat onder beeld
   item.unread = 0;
   if (!_chatLeesBezig) {
     _chatLeesBezig = true;
@@ -745,7 +763,9 @@ function leesOpenGesprek() {
   }
   return true;
 }
-window.addEventListener('focus', () => { if (leesOpenGesprek()) { _lastChatListHtml = ''; tekenChatLijst(_chatList); zetChatBadges(); } });
+function leesOpenGesprekEnToon(opt) { if (!leesOpenGesprek(opt)) return false; _lastChatListHtml = ''; tekenChatLijst(_chatList); zetChatBadges(); return true; }
+// Terug in het venster: eerst de berichten vers ophalen (de controle hierboven draait daarna vanzelf).
+window.addEventListener('focus', () => { if (state.view === 'chats' && _chatActive && $('#chatPane')?.dataset.chat === _chatActive) renderChatPane(false); });
 // Gesprekkenlijst tekenen, met het zoekfilter (23 sep 2026: "zoeken naar klanten in
 // Berichten, subtiel"). Telefoon genormaliseerd (+31 ↔ 06) zodat een nummer altijd matcht.
 function chatMatcht(c, q) {
@@ -1004,7 +1024,10 @@ function bindChatLijst() {
     chatActie(c.id, dx > 0 ? v.rechts.actie : v.links.actie);
   };
   lijst.addEventListener('touchstart', (e) => {
+    // Liep er nog een aanraking (tweede vinger erbij)? Die eerst netjes afsluiten: alleen de
+    // luisteraars weghalen liet de lijst "bevroren" achter (er werd niets meer bijgewerkt).
     stopLang(); losVorige(); losVorige = () => {};
+    if (_chatLijstVinger || rij || langRij) eind(true);
     const r = e.target.closest('.chat-rij'); if (!r || e.touches.length !== 1 || e.target.closest('.ci-meer')) { rij = null; return; }
     const t = e.touches[0]; rij = r; item = r.querySelector('.chat-item'); x0 = t.clientX; y0 = t.clientY; dx = 0; beslist = false; horiz = false;
     if (item) item.style.transition = '';
@@ -1769,6 +1792,7 @@ function bindChatVeeg() {
   let losVorige = () => {};
   pane.addEventListener('touchstart', (e) => {
     losVorige(); losVorige = () => {};
+    if (modus) eind(true);        // tweede vinger tijdens een veeg: de veeg netjes terugzetten
     modus = '';
     if (!_chatActive || e.touches.length !== 1 || !isMobielChat() || pane.dataset.chat !== _chatActive) return;
     const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY; dx = 0; t0 = Date.now(); beslist = false;
@@ -1983,6 +2007,7 @@ async function renderChatPane(scrollDown, opt = {}) {
       }
     } else if (scrollDown && box) box.scrollTop = box.scrollHeight;
     zetZoekTeller(opt.naarTreffer);
+    leesOpenGesprekEnToon();
     return;
   }
 
@@ -2063,7 +2088,11 @@ async function renderChatPane(scrollDown, opt = {}) {
       }
     });
     // Helemaal naar boven gescrold? Dan vanzelf de oudere berichten erbij.
-    box.addEventListener('scroll', () => { if (box.scrollTop < 30 && $('#cpOuder') && !box.dataset.laadt) laadOuder(); }, { passive: true });
+    box.addEventListener('scroll', () => {
+      if (box.scrollTop < 30 && $('#cpOuder') && !box.dataset.laadt) laadOuder();
+      // Weer onderaan (je ziet het nieuwste bericht): dan is het gesprek gelezen.
+      if (box.scrollHeight - box.scrollTop - box.clientHeight < 40) leesOpenGesprekEnToon();
+    }, { passive: true });
     box.scrollTop = box.scrollHeight;
   }
   let ouderBezig = false;
@@ -2083,7 +2112,8 @@ async function renderChatPane(scrollDown, opt = {}) {
     else if (menu && menu.dataset.slash) {
       // Verder typen achter de "/" zoekt in de teksten; is de "/" weg, dan gaat het paneel dicht.
       const sl = /^\s*\/([^\n]*)$/.exec(tv.value);
-      if (sl) filterChatSjablonen(sl[1]); else sluitChatSjablonen();
+      if (sl) { filterChatSjablonen(sl[1]); if (!$$('.cp-sj-item', menu).some((b) => !b.hidden)) sluitChatSjablonen(); }   // niets gevonden: het is een gewoon bericht
+      else sluitChatSjablonen();
     }
   }); } }
   tekenChatBijlagen();
@@ -2152,12 +2182,14 @@ async function renderChatPane(scrollDown, opt = {}) {
   if (stuur) stuur.onclick = () => eenKeer(stuur, async () => {
     const veldNu = $('#cpText');
     const ruw = veldNu?.value || '';
-    const text = ruw.trim();
+    const getypt = ruw.trim();
+    let text = getypt;
     const cidVerstuurd = _chatActive;   // vóór het wachten: intussen kan een ander gesprek open staan
     const bijl = (_chatBijlagen[cidVerstuurd] || []).slice();
     if (!text && !bijl.length) return;
-    // Alleen een "/" is nooit een bericht: dat is de sneltoets voor de standaardteksten.
-    if (text === '/' && !bijl.length) { if (!$('#cpSjabloonMenu')) openChatSjablonen({ vervangSlash: true }); return; }
+    // Alleen een "/" is nooit een bericht: dat is de sneltoets voor de standaardteksten. Staat er
+    // een bijlage klaar, dan gaat die zonder de "/" mee.
+    if (text === '/') { if (!bijl.length) { if (!$('#cpSjabloonMenu')) openChatSjablonen({ vervangSlash: true }); return; } text = ''; sluitChatSjablonen(); }
     if (_chatUploadBezig[cidVerstuurd]) { toast('Even wachten: de bijlage wordt nog geüpload.'); return; }
     try {
       const sendUrl = isTelChat
@@ -2171,7 +2203,7 @@ async function renderChatPane(scrollDown, opt = {}) {
       const veldLive = _chatActive === cidVerstuurd ? $('#cpText') : null;
       const nu = veldLive ? veldLive.value : String(_chatConcept[cidVerstuurd] || '');
       let rest = nu;
-      if (nu.trim() === text) rest = '';
+      if (nu.trim() === getypt) rest = '';
       else if (ruw && nu.startsWith(ruw)) rest = nu.slice(ruw.length).replace(/^\s+/, '');
       if (rest !== nu || !nu.trim()) {
         if (veldLive) { veldLive.value = rest; veldLive.style.height = ''; }
@@ -2186,13 +2218,17 @@ async function renderChatPane(scrollDown, opt = {}) {
       await renderChatPane(true);
     } catch (err) { toast(err.message, true); }
   });
+  leesOpenGesprekEnToon();      // net van tabblad gewisseld: staat het ongelezen bericht nu wél in beeld?
   const veld = $('#cpText');
   if (veld) veld.addEventListener('keydown', (e) => {
     // Staat het paneel met standaardteksten open? Dan kiest Enter een tekst (en verstuurt NIETS),
     // en lopen de pijltjes door de lijst.
     if ($('#cpSjabloonMenu')) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); stapChatSjabloon(e.key === 'ArrowDown' ? 1 : -1); return; }
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); kiesChatSjabloon(); return; }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        if ($$('#cpSjabloonMenu .cp-sj-item').some((b) => !b.hidden)) { e.preventDefault(); kiesChatSjabloon(); return; }
+        sluitChatSjablonen();      // geen tekst om te kiezen: Enter verstuurt gewoon
+      }
     }
     if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); $('#cpSend')?.click(); }
   });
@@ -3550,6 +3586,9 @@ setInterval(() => {
     $$('#chatList .chat-rij.veegt').forEach((r) => { r.classList.remove('veegt', 'veeg-rechts', 'veeg-links', 'veeg-ver'); const it = r.querySelector('.chat-item'); if (it) it.style.transform = ''; });
     chatNaVeeg(0);
   }
+  // Staat er nog een uitgestelde hertekening van Berichten en is er geen vinger of veeg meer?
+  // Dan alsnog tekenen (ook als de sleepvlag nooit aan stond).
+  if ((_chatLijstNaVeeg || _chatPaneNaVeeg) && !chatVeegBezig() && !chatVingerOpLijst()) { _chatLijstVinger = 0; chatNaVeeg(0); }
 }, 5000);
 
 // SELECTIE LEEFT IN HET GEHEUGEN, niet alleen in de vinkjes op het scherm. Anders

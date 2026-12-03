@@ -1254,7 +1254,7 @@ table tbody tr:hover { background: var(--panel-2); }
 
 /* ---------- Berichten-scherm (7 aug 2026): gesprekken links, chat rechts ---------- */
 .chats-layout { display: grid; grid-template-columns: 350px minmax(0, 1fr); gap: 14px; align-items: start; }
-.chat-list { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow-y: auto; max-height: calc(100vh - var(--chat-lijst-boven, 262px) - 16px); overscroll-behavior: contain; }
+.chat-list { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow-y: auto; max-height: max(240px, calc(100vh - var(--chat-lijst-boven, 262px) - 16px)); overscroll-behavior: contain; }
 /* Subtiele zoekbalk boven de gesprekkenlijst (23 sep 2026). */
 .chat-zoek { position: relative; margin: 0 0 8px; color: var(--muted); }
 .chat-zoek svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; }
@@ -1302,7 +1302,7 @@ table tbody tr:hover { background: var(--panel-2); }
 .cp-wacht { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 12px; font-size: 13px; color: var(--warn); background: var(--warn-soft); border-bottom: 1px solid var(--line-soft); flex-shrink: 0; }
 .cp-wacht span { display: inline-flex; align-items: center; gap: 5px; }
 .cp-head .ci-av { width: 36px; height: 36px; font-size: 14px; }
-.chat-pane { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); max-height: calc(100vh - var(--chat-boven, 174px) - 16px); min-height: 380px; overflow: hidden; }
+.chat-pane { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); max-height: calc(100vh - var(--chat-boven, 174px) - 16px); min-height: min(380px, max(240px, calc(100vh - var(--chat-boven, 174px) - 16px))); overflow: hidden; }
 .chat-pane .cp-empty { display: flex; align-items: center; justify-content: center; flex: 1; padding: 40px; }
 .cp-head { display: flex; align-items: center; gap: 10px; padding: 10px 13px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
 .cp-head .cp-who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

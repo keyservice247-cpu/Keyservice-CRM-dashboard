@@ -1010,6 +1010,8 @@ app.post('/api/chats/nummer/:phone/send', requireRole('admin', 'assistent'), (re
   if (gelezen.error) return res.status(gelezen.status).json({ error: gelezen.error });
   const bijlagen = gelezen.bijlagen;
   if (!text && !bijlagen.length) return res.status(400).json({ error: 'Typ eerst een bericht' });
+  const sjLang = chatSjabloonTeLang(text, bijlagen, p);
+  if (sjLang) return res.status(400).json({ error: sjLang });
   const item = {
     id: id('out'), kind: 'whatsapp_customer', phone: p, group: '__klant_dm__',
     text, status: 'queued', createdAt: now(), by: `chat (${req.user.name})`,
@@ -1133,6 +1135,8 @@ app.post('/api/chats/:id/send', requireRole('admin', 'assistent', 'monteur'), as
   if (digits.length < 6 || digits.length > 13) {
     return res.status(400).json({ error: 'Deze klant heeft geen geldig telefoonnummer. Vul eerst een 06-nummer in bij de klantgegevens, of kies E-mail.' });
   }
+  const sjLang = chatSjabloonTeLang(text, bijlagen, phoneRaw);
+  if (sjLang) return res.status(400).json({ error: sjLang });
   const open = nieuwsteKaart(true);
   const item = {
     id: id('out'), kind: 'whatsapp_customer', phone: phoneRaw, group: '__klant_dm__',
@@ -1225,14 +1229,16 @@ function chatTekstTeLang(text, kanaal) {
 // Is het bestand ECHT wat het zegt te zijn? (eerste bytes: JPG, PNG of PDF). Een ander bestand
 // met de naam .jpg kwam anders als kapotte "foto" bij de klant aan.
 function inhoudPastBijSoort(file, mime) {
-  let b;
+  let b; let n = 0;
   try {
     const fd = fs.openSync(path.join(UPLOAD_DIR, String(file)), 'r');
-    try { b = Buffer.alloc(8); fs.readSync(fd, b, 0, 8, 0); } finally { fs.closeSync(fd); }
+    try { b = Buffer.alloc(1024); n = fs.readSync(fd, b, 0, 1024, 0); } finally { fs.closeSync(fd); }
   } catch { return false; }
+  // PDF: de kop mag (zoals elke PDF-lezer het doet) ergens in de eerste 1024 bytes staan —
+  // sommige scanners zetten er een paar tekens vóór.
+  if (mime === 'application/pdf') return b.subarray(0, n).indexOf('%PDF-') !== -1;
   if (mime === 'image/jpeg') return b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF;
   if (mime === 'image/png') return b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47;
-  if (mime === 'application/pdf') return b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46;
   return false;
 }
 const CHAT_INHOUD_TEKST = 'Dit bestand is geen echte JPG, PNG of PDF (de naam klopt niet met de inhoud). Sla het opnieuw op als JPG, PNG of PDF en probeer het nog eens.';
@@ -5432,10 +5438,10 @@ function mediaBestand(m) {
 // Sjabloontekst bouwen waarbij de LINK nooit kan sneuvelen: eerst de linkruimte
 // reserveren, dan pas de lopende tekst inkorten. (12 aug: een afgekapte link
 // stuurde klanten naar 'Niet ingelogd'.)
+const sjabloonLinkDeel = (links = []) => (links.length ? ` Bekijk hier: ${links.join(' ')}` : '');
+const sjabloonRuimte = (links = []) => Math.max(40, 900 - sjabloonLinkDeel(links).length);
 function sjabloonTekstMetLinks(tekst, links = []) {
-  const linkDeel = links.length ? ` Bekijk hier: ${links.join(' ')}` : '';
-  const ruimte = Math.max(40, 900 - linkDeel.length);
-  return (String(tekst || '').replace(/\s+/g, ' ').trim().slice(0, ruimte) + linkDeel).trim();
+  return (String(tekst || '').replace(/\s+/g, ' ').trim().slice(0, sjabloonRuimte(links)) + sjabloonLinkDeel(links)).trim();
 }
 // Alleen JPG en PNG neemt WhatsApp aan als FOTO; al het andere (ook webp/heic) gaat als
 // document, anders weigert Meta het en mislukt het hele bericht.
@@ -5444,14 +5450,35 @@ const isWhatsappFoto = (m) => /^image\/(jpeg|png)$/i.test(String((m && m.mime) |
 // een ondertekende link per bijlage. Een bericht met ALLEEN een bijlage krijgt een neutrale
 // zin — een sjabloon zonder tekst bestaat niet, en zonder zin snapt de klant de link niet.
 // Eén functie voor de drie plekken waar een sjabloon vertrekt, zodat de link nergens ontbreekt.
-function sjabloonInhoud(it) {
+function sjabloonLinks(it) {
   const media = it.media || [];
-  const links = it.bonLink ? [it.bonLink] : media.slice(0, 3)
+  return it.bonLink ? [it.bonLink] : media.slice(0, 3)
     .map((m) => { const b = mediaBestand(m); return b ? `${CLOUD_UIT_ADRES()}/uploads/${b}?sig=${uploadSig(b)}` : ''; })
     .filter(Boolean);
+}
+function sjabloonInhoud(it) {
+  const media = it.media || [];
+  const links = sjabloonLinks(it);
   const tekst = String(it.text || '').trim()
     || (media.length ? (media.every(isWhatsappFoto) ? 'Wij sturen u een foto.' : 'Wij sturen u een bestand.') : '');
+  // Past de tekst niet in het sjabloon, dan wordt hij ingekort: dat moet op het bericht staan.
+  const ruimte = sjabloonRuimte(links);
+  if (tekst.replace(/\s+/g, ' ').trim().length > ruimte) it.sjabloonIngekort = ruimte; else delete it.sjabloonIngekort;
   return sjabloonTekstMetLinks(tekst, links);
+}
+// EEN GETYPT BERICHT BUITEN HET 24-UURSVENSTER (2 dec 2026): heeft de klant de afgelopen 24 uur
+// niet geappt, dan gaat het bericht als sjabloon en past er hooguit ~900 tekens in. Dat werd
+// stil afgekapt terwijl het CRM de hele tekst als verstuurd liet zien. Nu weigert de
+// verstuurroute zo'n bericht met uitleg (de tekst blijft in het typveld staan).
+function chatSjabloonTeLang(text, bijlagen, phone) {
+  if (!cloudSendAan()) return '';
+  const naam = String(db().settings.whatsappCloudTemplate ?? 'keyservice_bericht').trim();
+  if (!naam || klantSchreefRecent(phone)) return '';
+  const plat = String(text || '').replace(/\s+/g, ' ').trim();
+  const ruimte = sjabloonRuimte(sjabloonLinks({ media: bijlagenAlsMedia(bijlagen || []) }));
+  return plat.length > ruimte
+    ? `Deze klant heeft de afgelopen 24 uur niet geappt. WhatsApp staat dan alleen een kort bericht toe: hooguit ${ruimte} tekens (dit zijn er ${plat.length}). Kort het in, verdeel het over twee berichten of stuur het per e-mail. Er is niets verstuurd.`
+    : '';
 }
 
 // Sjabloon versturen MET reservewiel (12 aug 2026). Fout #132000 betekent: het
@@ -5467,7 +5494,7 @@ async function sjabloonMetReserve(it, tekst) {
     const r = await sendCloudTemplate(it.phone, naam, [tekst], 'nl');
     it.cloudMsgId = r?.messages?.[0]?.id || it.cloudMsgId;
     if (it.cloudMsgId) it.cloudMsgIds = [...new Set([...(it.cloudMsgIds || []), it.cloudMsgId])];
-    it.lastResult = 'verzonden als sjabloon — wacht op bezorgbevestiging';
+    it.lastResult = 'verzonden als sjabloon — wacht op bezorgbevestiging' + (it.sjabloonIngekort ? ` · LET OP: de tekst was te lang voor een sjabloon en is ingekort tot ${it.sjabloonIngekort} tekens` : '');
     return true;
   } catch (e) {
     if (e.metaCode !== 132000) throw e;

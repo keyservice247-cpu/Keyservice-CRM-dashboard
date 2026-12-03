@@ -567,6 +567,20 @@ try {
     ok('in de gesprekkenlijst staat bij een bericht zonder tekst wat er is gestuurd', lijstB && lijstB.lastOut === true && lijstB.lastBody === 'Bestand' && lijstB.lastTick === 'verstuurd', JSON.stringify(lijstB));
     ok('klant zonder opdracht: drie losse regels in Berichten, elk met zijn bijlage', hB.length === 3 && hB.every((t) => t.standalone && (t.attachments || []).length === 1 && t.outboxId === t.id) && hB[1].body === '' && hB[1].attachments[0].kind === 'image' && hB[2].attachments[0].kind === 'file', JSON.stringify(hB.map((t) => [t.body, t.attachments])));
 
+    // Naloop 2 dec: een GETYPT bericht dat niet in het sjabloon past wordt geweigerd met uitleg
+    // (voorheen: stil afgekapt op ~900 tekens terwijl het CRM de hele tekst als verstuurd toonde).
+    voor = ontvangen.length;
+    const wachtrijVoor = (await heleWachtrij()).length;
+    const langB = await api('POST', '/api/chats/' + kB.id + '/send', { text: 'W'.repeat(1200) + ' EINDE' });
+    ok('buiten het venster: een bericht dat niet in het sjabloon past → 400 met uitleg, niets in de wachtrij', langB.status === 400 && /afgelopen 24 uur niet geappt/.test(langB.json?.error || '') && /hooguit 900 tekens/.test(langB.json?.error || '') && (await heleWachtrij()).length === wachtrijVoor, JSON.stringify(langB.json));
+    const pastB = await api('POST', '/api/chats/' + kB.id + '/send', { text: 'K'.repeat(880) + ' EINDE' });
+    await ronde();
+    uit = naarMetaSinds(voor, '31612360002');
+    ok('buiten het venster: een bericht dat wél past gaat compleet mee in het sjabloon', pastB.status === 200 && uit.length === 1 && uit[0].soort === 'template' && uit[0].tekst.includes('K'.repeat(880) + ' EINDE'), JSON.stringify([pastB.status, uit.map((m) => [m.soort, (m.tekst || '').length])]));
+    // Een echte PDF met een paar tekens vóór de kop (sommige scanners doen dat) is gewoon een PDF.
+    const bomPdf = await upload(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('\r\n'), pdf('bom')]), 'application/pdf', 'scan.pdf');
+    ok('PDF met een BOM/regeleinde vóór "%PDF" wordt aangenomen', bomPdf.status === 200 && bomPdf.json?.bijlage?.mime === 'application/pdf', JSON.stringify(bomPdf.json));
+
     // Meta neemt de foto aan en weigert hem LATER wegens het 24-uursvenster: alsnog een sjabloon,
     // mét de link (voorheen: bericht zonder tekst = mislukt; met tekst = zonder de link).
     voor = ontvangen.length;

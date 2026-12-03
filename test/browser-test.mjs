@@ -3252,12 +3252,14 @@ clear();
     const r = (q) => { const e = document.querySelector(q); return e ? e.getBoundingClientRect() : null; };
     const pane = r('#chatPane'), send = r('#cpSend'), tekst = r('#cpText'), naam = r('#cpNaam'), balk = r('.cp-send'), lijst = r('#chatList');
     const midden = document.elementFromPoint((send.left + send.right) / 2, (send.top + send.bottom) / 2);
-    return { binnen: send.right <= pane.right + 1, raak: !!(midden && midden.closest('#cpSend')), tekst: Math.round(tekst.width), naam: Math.round(naam ? naam.width : 0), onder: Math.round(balk.bottom), lijstOnder: Math.round(lijst.bottom), ih: innerHeight, breed: document.documentElement.scrollWidth <= innerWidth };
+    return { binnen: send.right <= pane.right + 1, raak: !!(midden && midden.closest('#cpSend')), tekst: Math.round(tekst.width), naam: Math.round(naam ? naam.width : 0), onder: Math.round(balk.bottom), lijstOnder: Math.round(lijst.bottom), lijstH: Math.round(lijst.height), ih: innerHeight, breed: document.documentElement.scrollWidth <= innerWidth };
   }); };
   const maten = {}; for (const w of [821, 830, 880, 900, 1001, 1101]) maten[w] = await maat(w, 768);
   ok('smal laptopvenster (821–1101 px): de verstuurknop staat in het gesprek en is aan te klikken, het typveld en de klantnaam blijven leesbaar', Object.values(maten).every((m) => m.binnen && m.raak && m.tekst >= 120 && m.naam >= 50 && m.breed), JSON.stringify(maten));
   const hoog = { a: await maat(1366, 768), b: await maat(1280, 800), c: await maat(1920, 1080) };
   ok('laptop: de verstuurbalk en de lijst eindigen BINNEN het venster (je hoeft niet te scrollen om te typen)', Object.values(hoog).every((m) => m.onder <= m.ih && m.lijstOnder <= m.ih && m.onder >= m.ih - 60), JSON.stringify(hoog));
+  const kort = { a: await maat(911, 512), b: await maat(1093, 614) };
+  ok('kort laptopvenster (911×512, 1093×614 = ingezoomd): de verstuurbalk past in het venster en de lijst blijft bruikbaar hoog', Object.values(kort).every((m) => m.onder <= m.ih && m.lijstH >= 200 && m.binnen && m.raak), JSON.stringify(kort));
   await page.setViewportSize({ width: 1280, height: 800 }); await page.waitForTimeout(300);
   // (b) "/" kiest een standaardtekst en verstuurt nooit een losse "/"
   const stuurPosts = []; const luister = (rq) => { if (rq.method() === 'POST' && /\/api\/chats\/[^/]+\/send$/.test(rq.url())) stuurPosts.push(rq.url()); }; page.on('request', luister);
@@ -3272,6 +3274,11 @@ clear();
   await page.fill('#cpText', '/'); await page.waitForTimeout(150); await page.keyboard.press('Escape'); await page.locator('#cpSend').click(); await page.waitForTimeout(500);
   ok('alleen een "/" versturen kan niet (de verstuurknop opent de standaardteksten)', stuurPosts.length === 0 && await page.locator('#cpSjabloonMenu').count() === 1);
   await page.keyboard.press('Escape'); await page.fill('#cpText', ''); await page.waitForTimeout(150);
+  await page.click('#cpText'); await page.keyboard.type('/ 2 personen komen morgen'); await page.waitForTimeout(250);
+  const paneelWeg = await page.locator('#cpSjabloonMenu').count() === 0;
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => [...document.querySelectorAll('#cpMsgs .chat-msg.out')].some((e) => /\/ 2 personen komen morgen/.test(e.textContent)), null, { timeout: 8000 }).catch(() => {});
+  ok('een gewoon bericht dat met "/" begint: het paneel gaat vanzelf dicht (niets gevonden) en Enter verstuurt het', paneelWeg && stuurPosts.length === 1 && (await page.inputValue('#cpText')) === '', JSON.stringify([paneelWeg, stuurPosts.length]));
   // (c) te lang bericht: geweigerd met uitleg, de tekst blijft staan
   await page.fill('#cpText', 'L'.repeat(4100)); await page.locator('#cpSend').click(); await page.waitForTimeout(900);
   ok('te lang bericht (4100 tekens): melding "te lang", niets verstuurd en de tekst staat er nog', /te lang voor WhatsApp/.test(await page.locator('.toast').last().textContent().catch(() => '')) && (await page.inputValue('#cpText')).length === 4100);
@@ -3299,6 +3306,13 @@ clear();
   // (f) een bestand dat geen echte foto is (PDF met de naam .jpg) komt er niet in
   await page.setInputFiles('#cpFile', { name: 'vermomd.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('%PDF-1.4\n' + 'x'.repeat(300)) }); await page.waitForTimeout(1200);
   ok('een PDF met de naam .jpg wordt geweigerd met uitleg (geen kapotte "foto" naar de klant)', await page.locator('#cpBijlagen .cp-bijl').count() === 0 && /kan niet worden verwerkt|geen echte JPG/.test(await page.locator('.toast').last().textContent().catch(() => '')));
+  await page.setInputFiles('#cpFile', { name: 'metslash.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAoAAAAGCAYAAAD68A/GAAAAFklEQVR42mP8z8Dwn4EIwDiqkL4KAZ0jBf3bV1p1AAAAAElFTkSuQmCC', 'base64') });
+  await page.waitForFunction(() => document.querySelectorAll('#cpBijlagen .cp-bijl:not(.cp-bijl-bezig)').length === 1, null, { timeout: 8000 }).catch(() => {});
+  await page.fill('#cpText', '/'); await page.waitForTimeout(150);
+  const [slashVerzoek] = await Promise.all([page.waitForRequest((rq) => rq.method() === 'POST' && /\/api\/chats\/[^/]+\/send$/.test(rq.url()), { timeout: 8000 }).catch(() => null), page.locator('#cpSend').click()]);
+  const slashBody = slashVerzoek ? JSON.parse(slashVerzoek.postData() || '{}') : null;
+  await page.waitForTimeout(900);
+  ok('een "/" met een bijlage erbij: de foto gaat ZONDER de "/" mee en het typveld is daarna leeg', !!slashBody && slashBody.text === '' && (slashBody.bijlagen || []).length === 1 && (await page.inputValue('#cpText')) === '' && await page.locator('#cpBijlagen .cp-bijl').count() === 0 && await page.locator('#cpSjabloonMenu').count() === 0, JSON.stringify(slashBody));
   // (g) het gesprek dat open staat blijft gelezen als er een nieuw bericht in komt
   const badgeVan = () => page.evaluate(() => { const b = document.querySelector('#chatBadge'); return b.hidden ? 0 : Number(b.textContent); });
   const badgeVoor = await badgeVan();
@@ -3307,6 +3321,16 @@ clear();
   await page.waitForTimeout(6500);   // nog een pulse: de teller mag niet terugkomen
   const naOpen = await page.evaluate(async () => ({ inBeeld: /terwijl het gesprek open staat/.test(document.querySelector('#cpMsgs').textContent), groen: document.querySelectorAll('#chatList .chat-item.active .chat-unread').length, server: ((await (await fetch('/api/chats')).json()).find((c) => c.id === _chatActive) || {}).unread }));
   ok('open gesprek: een nieuw bericht verschijnt, maar het gesprek wordt NIET ongelezen en de teller op "Berichten" loopt niet op', naOpen.inBeeld && naOpen.groen === 0 && naOpen.server === 0 && await badgeVan() === badgeVoor, JSON.stringify([naOpen, badgeVoor, await badgeVan()]));
+  const openOngelezen = () => page.evaluate(() => (_chatList.find((c) => c.id === _chatActive) || {}).unread || 0);
+  await page.click('#cpTabs [data-cptab="email"]'); await page.waitForTimeout(500);
+  await wa('Veeg Proefklant', '+31648881234', 'Appje dat binnenkomt terwijl het tabblad E-mail open staat.', 'br-veeg-open-mailtab');
+  await page.waitForFunction(() => ((_chatList.find((c) => c.id === _chatActive) || {}).unread || 0) > 0, null, { timeout: 15000 }).catch(() => {});
+  await page.waitForTimeout(6500);   // nog een pulse
+  const opMailTab = await page.evaluate(() => ({ unread: (_chatList.find((c) => c.id === _chatActive) || {}).unread, groen: document.querySelectorAll('#chatList .chat-item.active .chat-unread').length, inBeeld: /terwijl het tabblad E-mail open staat/.test(document.querySelector('#cpMsgs').textContent) }));
+  const badgeMailTab = await badgeVan();
+  await page.click('#cpTabs [data-cptab="whatsapp"]');
+  await page.waitForFunction(() => ((_chatList.find((c) => c.id === _chatActive) || {}).unread || 0) === 0, null, { timeout: 8000 }).catch(() => {}); await page.waitForTimeout(300);
+  ok('tabblad E-mail open en er komt een APPJE binnen: dat staat niet in beeld, dus het gesprek blijft ongelezen (groene teller + getal op Berichten); pas op het tabblad WhatsApp is het gelezen', opMailTab.unread === 1 && opMailTab.groen === 1 && !opMailTab.inBeeld && badgeMailTab === badgeVoor + 1 && await openOngelezen() === 0 && await badgeVan() === badgeVoor && await page.evaluate(() => /terwijl het tabblad E-mail open staat/.test(document.querySelector('#cpMsgs').textContent)), JSON.stringify([opMailTab, badgeVoor, badgeMailTab, await badgeVan()]));
   // (h) je leest terug in een lang gesprek: een nieuw bericht verschuift niets
   await page.evaluate(() => { _chatLimiet[_chatActive] = 20; const p = document.querySelector('#chatPane'); delete p.dataset.chat; return renderChatPane(true); }); await page.waitForTimeout(600);
   const eersteZichtbaar = () => page.evaluate(() => { const box = document.querySelector('#cpMsgs'); const top = box.getBoundingClientRect().top; for (const el of box.querySelectorAll('.chat-msg')) { const r = el.getBoundingClientRect(); if (r.bottom > top + 1) return { tekst: el.querySelector('.chat-bubble').textContent.slice(0, 40), y: Math.round(r.top - top), scroll: Math.round(box.scrollTop) }; } return null; });
@@ -3316,6 +3340,10 @@ clear();
   await page.waitForFunction(() => /terwijl ik terug lees/.test(document.querySelector('#cpMsgs')?.textContent || ''), null, { timeout: 15000 }).catch(() => {}); await page.waitForTimeout(400);
   const leesNa = await eersteZichtbaar();
   ok('terug lezen in een lang gesprek: komt er een bericht bij, dan blijft het bericht waar je naar kijkt op zijn plek', !!leesVoor && !!leesNa && leesVoor.scroll > 0 && leesNa.tekst === leesVoor.tekst && Math.abs(leesNa.y - leesVoor.y) <= 2, JSON.stringify([leesVoor, leesNa]));
+  const terugLezen = await openOngelezen();
+  await page.evaluate(() => { const box = document.querySelector('#cpMsgs'); box.scrollTop = box.scrollHeight; });
+  await page.waitForFunction(() => ((_chatList.find((c) => c.id === _chatActive) || {}).unread || 0) === 0, null, { timeout: 8000 }).catch(() => {});
+  ok('terug lezen: het nieuwe bericht staat onder beeld, dus het gesprek is nog ONGELEZEN; scrol je naar beneden, dan is het gelezen', terugLezen === 1 && await openOngelezen() === 0 && await badgeVan() === badgeVoor, JSON.stringify([terugLezen, await openOngelezen(), badgeVoor, await badgeVan()]));
   // (i) zoeken zegt eerlijk dat er nog oudere berichten zijn, en zoekt daar op verzoek ook
   await page.click('#cpZoekKnop'); await page.fill('#cpZoekIn', 'nummer 1 over'); await page.waitForTimeout(600);
   const zoekVoor = { tel: await page.textContent('#cpZoekTel'), knop: await page.locator('#cpZoekOuder').isVisible() };
@@ -3478,6 +3506,15 @@ noErr('Berichten zoals WhatsApp (laptop)');
   await tp2.waitForTimeout(1800);
   ok('telefoon: twee gesprekken snel na elkaar vegen op een traag netwerk → beide acties komen aan en het scherm blijft live', veegPosts.length === 2 && new Set(veegPosts.map((u) => u.split('/')[0])).size === 2 && await tp2.evaluate(() => !window._dragging && !document.querySelector('#chatList .chat-rij.veegt')), JSON.stringify(veegPosts));
   await tp2.unroute(/\/api\/chats\/[^/]+\/(read|ongelezen)$/);
+  // Twee vingers op de lijst (per ongeluk "knijpen"): daarna werkt de lijst gewoon door.
+  const rk = await tp2.locator('#chatList .chat-rij').nth(1).boundingBox();
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 120, y: rk.y + 30, id: 1 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 120, y: rk.y + 30, id: 1 }, { x: 260, y: rk.y + 60, id: 2 }] });
+  for (let i = 1; i <= 4; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 120 - i * 6, y: rk.y + 30, id: 1 }, { x: 260 + i * 6, y: rk.y + 60, id: 2 }] }); await tp2.waitForTimeout(16); }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await tp2.waitForTimeout(400);
+  await tp2.evaluate(() => fetch('/api/ingest/whatsapp', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ingest-token': 'test123' }, body: JSON.stringify({ name: 'Knijp Proefklant', body: 'Bericht na twee vingers op de lijst.', fromPhone: '+31611220077', externalId: 'br-veeg-knijp' }) }));
+  await tp2.waitForFunction(() => /na twee vingers op de lijst/.test(document.querySelector('#chatList')?.textContent || ''), null, { timeout: 14000 }).catch(() => {});
+  ok('telefoon: na twee vingers op de lijst (knijpen) blijft de lijst live: een nieuw bericht verschijnt gewoon', await tp2.evaluate(() => /na twee vingers op de lijst/.test(document.querySelector('#chatList').textContent) && !window._dragging && !document.querySelector('#chatList .chat-rij.veegt')));
   // Ververst met een open gesprek: de terug-knop doet daarna nooit "één keer niets".
   await tp2.locator('#chatList .chat-item').first().click(); await tp2.waitForSelector('#cpMsgs'); await tp2.waitForTimeout(500);
   let geladen = 0; tp2.on('load', () => geladen++);

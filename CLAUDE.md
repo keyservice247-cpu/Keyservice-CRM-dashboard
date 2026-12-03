@@ -794,6 +794,26 @@ eigenaar 23 nov: de roadmap uitvoeren, ALLES EERST OP DE TESTOMGEVING, `main` pa
   lijst en gesprek houden hun plek als er een bericht bijkomt (anker op `data-cid` / `data-mid`);
   de ⋯-knop is met Tab bereikbaar en Esc geeft de focus terug; nachtmodus-tab "Alles" leesbaar;
   na verversen met een open gesprek blijft er geen dode terug-stap achter.
+  NALOOP VAN DE REPARATIES (tweede ronde, vier controleurs + tweede lezer: 8 echte punten, hersteld):
+  (g) GELEZEN ALLEEN ALS HET BERICHT IN BEELD STAAT: `leesOpenGesprek({kanalen})` kijkt nu ook naar
+  het TABBLAD (tabblad E-mail open + een appje = blijft ongelezen tot je naar WhatsApp of Alles
+  gaat) en of je ONDERAAN staat (terug lezen = blijft ongelezen tot je naar beneden scrolt); bij
+  terugkomst in het venster worden eerst de berichten vers opgehaald. `loadChats` beslist alleen
+  vooraf bij precies één nieuw bericht (kanaal bekend uit de lijst); anders beslist
+  `renderChatPane` na het tekenen (`leesOpenGesprekEnToon`). NIET VERRUIMEN: liever een groene
+  teller te veel dan een klantbericht dat ongezien als gelezen telt.
+  (h) Een tweede vinger op de lijst of in het gesprek sluit de lopende aanraking netjes af
+  (`eind(true)`); het vangnet tekent een uitgestelde hertekening altijd alsnog (ook zonder
+  sleepvlag) — anders bleef de lijst na "knijpen" stilstaan.
+  (i) TE LANG BUITEN HET 24-UURSVENSTER: heeft de klant 24 uur niet geappt, dan gaat een getypt
+  bericht als sjabloon en past er ~900 tekens in (min de linkruimte). De verstuurroutes weigeren
+  wat niet past met uitleg (`chatSjabloonTeLang`, alleen als het officiële nummer aan staat); een
+  automatisch bericht dat toch wordt ingekort krijgt dat in `lastResult` (`it.sjabloonIngekort`).
+  (j) Een PDF met een paar tekens vóór `%PDF` (scanner) is een PDF (kop binnen de eerste 1024
+  bytes). (k) Een "/" met een bijlage erbij: de foto gaat zonder de "/" mee; vindt het "/"-paneel
+  niets, dan gaat het dicht en verstuurt Enter gewoon. (l) Kort of ingezoomd laptopvenster: lijst
+  minimaal 240 px, het gesprek krimpt mee zodat de verstuurbalk in het venster blijft.
+  Stand 3 dec 2026: 34 serversuites 2.031 + browser 640 + rechten 23 = 2.694, 0 fouten.
 - **WERKGEHEUGEN IN BEELD (2 dec 2026, vraag eigenaar "houdt Render dit vol? ik kreeg een mail dat
   het geheugen vol zit"):** gemeten met een nagebootste database van 55 MB: in rust 270–470 MB,
   pieken tot 500–900 MB bij een back-up of meerdere schermen tegelijk — het Starter-abonnement
